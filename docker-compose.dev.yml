@@ -1,0 +1,5 @@
+# Local development override: binds Postgres ONLY to 127.0.0.1:5433 for running backend locally via npm run dev
+services:
+  db:
+    ports:
+      - "127.0.0.1:5433:5432"

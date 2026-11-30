@@ -1,0 +1,86 @@
+import fs from "node:fs";
+import path from "node:path";
+import { fileURLToPath } from "node:url";
+import fastifyCookie from "@fastify/cookie";
+import fastifyStatic from "@fastify/static";
+import Fastify from "fastify";
+import { getEnv } from "./config/env.js";
+import { runMigrations } from "./db/migrate.js";
+import { checkDbHealth, closePool } from "./db/pool.js";
+import { registerMcpRoutes } from "./mcp/server.js";
+import { registerAuthRoutes } from "./routes/auth.js";
+import { registerPublicRoutes } from "./routes/public.js";
+import { registerTicketRoutes } from "./routes/tickets.js";
+
+const __dirname = path.dirname(fileURLToPath(import.meta.url));
+
+async function bootstrap() {
+  const env = getEnv();
+
+  const applied = await runMigrations();
+  if (applied.length > 0) {
+    console.log(`[db] Applied migrations: ${applied.join(", ")}`);
+  } else {
+    console.log("[db] Schema up to date.");
+  }
+
+  const app = Fastify({
+    logger: false,
+    trustProxy: true,
+  });
+
+  await app.register(fastifyCookie);
+
+  app.get("/api/health", async (_request, reply) => {
+    try {
+      const dbOk = await checkDbHealth();
+      return reply.send({ status: "ok", db: dbOk });
+    } catch {
+      return reply.code(503).send({ status: "error", db: false });
+    }
+  });
+
+  await registerAuthRoutes(app);
+  await registerPublicRoutes(app);
+  await registerTicketRoutes(app);
+  await registerMcpRoutes(app);
+
+  // Serve built React frontend in production / single-container mode
+  const frontendDist = path.resolve(__dirname, "../../frontend/dist");
+  if (fs.existsSync(frontendDist)) {
+    await app.register(fastifyStatic, {
+      root: frontendDist,
+      prefix: "/",
+      wildcard: false,
+    });
+
+    app.setNotFoundHandler((request, reply) => {
+      if (
+        request.method === "GET" &&
+        !request.url.startsWith("/api/") &&
+        !request.url.startsWith("/mcp")
+      ) {
+        return reply.sendFile("index.html");
+      }
+      return reply.code(404).send({ error: "Not found" });
+    });
+  }
+
+  await app.listen({ port: env.PORT, host: "0.0.0.0" });
+  console.log(`[app] Server listening on http://0.0.0.0:${env.PORT} (${env.NODE_ENV})`);
+
+  const shutdown = async () => {
+    console.log("[app] Shutting down...");
+    await app.close();
+    await closePool();
+    process.exit(0);
+  };
+
+  process.on("SIGINT", shutdown);
+  process.on("SIGTERM", shutdown);
+}
+
+bootstrap().catch((err) => {
+  console.error("[app] Fatal startup error:", err);
+  process.exit(1);
+});

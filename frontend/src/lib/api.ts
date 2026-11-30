@@ -1,0 +1,218 @@
+export type TicketBucket = "kantor" | "personal";
+export type TicketStatus =
+  | "inbox"
+  | "queued"
+  | "in_progress"
+  | "waiting_on_them"
+  | "done"
+  | "archived";
+export type TicketPriority = "low" | "normal" | "high" | "urgent";
+export type TicketSource = "mcp" | "web_form" | "manual";
+export type NoteAuthorType = "owner" | "mcp_agent" | "requester";
+export type NoteVisibility = "internal" | "public";
+
+export interface Ticket {
+  id: string;
+  ticket_code: string;
+  title: string;
+  description: string;
+  bucket: TicketBucket;
+  status: TicketStatus;
+  priority: TicketPriority;
+  is_focused: boolean;
+  requester_name: string;
+  requester_contact: string;
+  source: TicketSource;
+  public_token: string;
+  due_at: string | null;
+  snoozed_until: string | null;
+  metadata: Record<string, unknown>;
+  last_touched_at: string;
+  created_at: string;
+  updated_at: string;
+}
+
+export interface TicketNote {
+  id: string;
+  ticket_id: string;
+  author_type: NoteAuthorType;
+  visibility: NoteVisibility;
+  content: string;
+  created_at: string;
+}
+
+export interface TicketWithNotes extends Ticket {
+  notes: TicketNote[];
+}
+
+export interface CatchupBrief {
+  counts: {
+    all_active: number;
+    kantor: number;
+    personal: number;
+    inbox: number;
+    queued: number;
+    in_progress: number;
+    waiting_on_them: number;
+    done: number;
+    snoozed: number;
+  };
+  inbox_count: number;
+  due_soon_count: number;
+  overdue_count: number;
+  stale_count: number;
+  stale_tickets: Ticket[];
+  due_soon_tickets: Ticket[];
+  focused_tickets: Ticket[];
+  waiting_tickets: Ticket[];
+  last_owner_seen_at: string | null;
+  last_mcp_agent: { name: string; seen_at: string } | null;
+}
+
+export interface PublicTrackingData {
+  ticket_code: string;
+  title: string;
+  description: string;
+  status: Exclude<TicketStatus, "archived">;
+  due_at: string | null;
+  created_at: string;
+  updated_at: string;
+  public_notes: Array<{
+    id: string;
+    author_type: NoteAuthorType;
+    content: string;
+    created_at: string;
+  }>;
+}
+
+export class ApiError extends Error {
+  constructor(
+    public readonly status: number,
+    message: string
+  ) {
+    super(message);
+  }
+}
+
+async function requestJson<T>(url: string, init?: RequestInit): Promise<T> {
+  const res = await fetch(url, {
+    credentials: "include",
+    ...init,
+    headers: {
+      ...(init?.body ? { "Content-Type": "application/json" } : {}),
+      ...(init?.headers ?? {}),
+    },
+  });
+
+  const body = await res.json().catch(() => ({}));
+  if (!res.ok) {
+    throw new ApiError(res.status, body.error || `Request failed (${res.status})`);
+  }
+  return body as T;
+}
+
+export const api = {
+  auth: {
+    me: () => requestJson<{ authenticated: boolean }>("/api/auth/me"),
+    login: (password: string) =>
+      requestJson<{ authenticated: boolean }>("/api/auth/login", {
+        method: "POST",
+        body: JSON.stringify({ password }),
+      }),
+    logout: () =>
+      requestJson<{ authenticated: boolean }>("/api/auth/logout", {
+        method: "POST",
+      }),
+  },
+
+  public: {
+    submitTicket: (payload: {
+      requester_name: string;
+      requester_contact: string;
+      bucket: TicketBucket;
+      description: string;
+      due_at?: string | null;
+      website?: string;
+    }) =>
+      requestJson<{
+        ticket_code: string;
+        public_token: string;
+        tracking_url: string;
+      }>("/api/public/tickets", {
+        method: "POST",
+        body: JSON.stringify(payload),
+      }),
+
+    track: (token: string) =>
+      requestJson<PublicTrackingData>(`/api/public/track/${encodeURIComponent(token)}`),
+  },
+
+  owner: {
+    getCatchup: (markSeen = true) =>
+      requestJson<CatchupBrief>(`/api/catchup${markSeen ? "" : "?mark_seen=false"}`),
+
+    listTickets: (params?: {
+      bucket?: TicketBucket;
+      status?: TicketStatus;
+      snoozed?: "exclude" | "include" | "only";
+      q?: string;
+      limit?: number;
+    }) => {
+      const qs = new URLSearchParams();
+      if (params?.bucket) qs.set("bucket", params.bucket);
+      if (params?.status) qs.set("status", params.status);
+      if (params?.snoozed) qs.set("snoozed", params.snoozed);
+      if (params?.q) qs.set("q", params.q);
+      if (params?.limit) qs.set("limit", String(params.limit));
+      const suffix = qs.toString() ? `?${qs.toString()}` : "";
+      return requestJson<{ tickets: Ticket[] }>(`/api/tickets${suffix}`);
+    },
+
+    createTicket: (payload: {
+      title: string;
+      description?: string;
+      bucket: TicketBucket;
+      priority?: TicketPriority;
+      is_focused?: boolean;
+      requester_name?: string;
+      requester_contact?: string;
+      due_at?: string | null;
+    }) =>
+      requestJson<{ ticket: Ticket; tracking_url: string }>("/api/tickets", {
+        method: "POST",
+        body: JSON.stringify(payload),
+      }),
+
+    getTicket: (code: string) =>
+      requestJson<{ ticket: TicketWithNotes; tracking_url: string }>(
+        `/api/tickets/${encodeURIComponent(code)}`
+      ),
+
+    updateTicket: (
+      code: string,
+      patch: Partial<{
+        title: string;
+        description: string;
+        bucket: TicketBucket;
+        status: TicketStatus;
+        priority: TicketPriority;
+        is_focused: boolean;
+        due_at: string | null;
+        snoozed_until: string | null;
+      }>
+    ) =>
+      requestJson<{ ticket: Ticket }>(`/api/tickets/${encodeURIComponent(code)}`, {
+        method: "PATCH",
+        body: JSON.stringify(patch),
+      }),
+
+    addNote: (code: string, payload: { content: string; visibility: NoteVisibility }) =>
+      requestJson<{ note: TicketNote }>(
+        `/api/tickets/${encodeURIComponent(code)}/notes`,
+        {
+          method: "POST",
+          body: JSON.stringify(payload),
+        }
+      ),
+  },
+};

@@ -1,0 +1,415 @@
+import { Archive, ExternalLink, Link2, User } from "lucide-react";
+import { useEffect, useState, type FormEvent } from "react";
+import { SnoozeMenu } from "@/components/SnoozeMenu";
+import { useToast } from "@/components/Toast";
+import { Badge, Button, Modal, PillSelect, PillSwitch } from "@/components/ui";
+import {
+  api,
+  ApiError,
+  type NoteVisibility,
+  type TicketBucket,
+  type TicketPriority,
+  type TicketStatus,
+  type TicketWithNotes,
+} from "@/lib/api";
+import {
+  cn,
+  formatDateTimeId,
+  formatSourceLabel,
+  parseContactHref,
+  toDateInputValue,
+} from "@/lib/utils";
+
+const STATUS_OPTIONS: Array<{ value: TicketStatus; label: string }> = [
+  { value: "inbox", label: "Inbox" },
+  { value: "queued", label: "Antre" },
+  { value: "in_progress", label: "Dikerjakan" },
+  { value: "waiting_on_them", label: "Waiting on Them" },
+  { value: "done", label: "Selesai" },
+  { value: "archived", label: "Arsip" },
+];
+
+const BUCKET_OPTIONS: Array<{ value: TicketBucket; label: string }> = [
+  { value: "kantor", label: "Kantor" },
+  { value: "personal", label: "Personal" },
+];
+
+const PRIORITY_OPTIONS: Array<{ value: TicketPriority; label: string }> = [
+  { value: "low", label: "Low" },
+  { value: "normal", label: "Normal" },
+  { value: "high", label: "High" },
+  { value: "urgent", label: "Urgent" },
+];
+
+export function TicketDetailModal({
+  ticketCode,
+  onClose,
+  onChanged,
+}: {
+  ticketCode: string | null;
+  onClose: () => void;
+  onChanged: () => void;
+}) {
+  const { showToast } = useToast();
+  const [ticket, setTicket] = useState<TicketWithNotes | null>(null);
+  const [loading, setLoading] = useState(false);
+  const [noteVis, setNoteVis] = useState<NoteVisibility>("internal");
+  const [noteText, setNoteText] = useState("");
+  const [savingNote, setSavingNote] = useState(false);
+
+  useEffect(() => {
+    if (!ticketCode) {
+      setTicket(null);
+      return;
+    }
+    setLoading(true);
+    setNoteVis("internal"); // Always lock back to internal on open
+    setNoteText("");
+    api.owner
+      .getTicket(ticketCode)
+      .then((res) => setTicket(res.ticket))
+      .catch((err) => {
+        showToast(err instanceof ApiError ? err.message : "Gagal memuat tiket.");
+        onClose();
+      })
+      .finally(() => setLoading(false));
+  }, [ticketCode, onClose, showToast]);
+
+  async function patchTicket(
+    patch: Parameters<typeof api.owner.updateTicket>[1],
+    toastMsg: string
+  ) {
+    if (!ticket) return;
+    try {
+      const res = await api.owner.updateTicket(ticket.ticket_code, patch);
+      setTicket((prev) => (prev ? { ...prev, ...res.ticket } : null));
+      onChanged();
+      showToast(toastMsg);
+    } catch (err) {
+      showToast(err instanceof ApiError ? err.message : "Gagal memperbarui tiket.");
+    }
+  }
+
+  async function handleAddNote(e: FormEvent) {
+    e.preventDefault();
+    if (!ticket || !noteText.trim()) return;
+    setSavingNote(true);
+    try {
+      const res = await api.owner.addNote(ticket.ticket_code, {
+        content: noteText.trim(),
+        visibility: noteVis,
+      });
+      setTicket((prev) =>
+        prev ? { ...prev, notes: [...prev.notes, res.note] } : null
+      );
+      setNoteText("");
+      onChanged();
+      showToast(
+        noteVis === "internal"
+          ? "Catatan internal disimpan."
+          : "Update publik ditambahkan."
+      );
+    } catch (err) {
+      showToast(err instanceof ApiError ? err.message : "Gagal menambah catatan.");
+    } finally {
+      setSavingNote(false);
+    }
+  }
+
+  function copyTrackingLink() {
+    if (!ticket) return;
+    const url = `${window.location.origin}/t/${ticket.public_token}`;
+    navigator.clipboard?.writeText(url).catch(() => {});
+    showToast(`Link tracking ${ticket.ticket_code} disalin!`);
+  }
+
+  const internalNotes = ticket?.notes.filter((n) => n.visibility === "internal") ?? [];
+  const publicNotes = ticket?.notes.filter((n) => n.visibility === "public") ?? [];
+  const contactLink = ticket ? parseContactHref(ticket.requester_contact) : { href: "", kind: "none" as const };
+  const isSnoozed = Boolean(
+    ticket?.snoozed_until && new Date(ticket.snoozed_until).getTime() > Date.now()
+  );
+
+  return (
+    <Modal
+      open={Boolean(ticketCode)}
+      onOpenChange={(open) => {
+        if (!open) onClose();
+      }}
+      title={ticket?.ticket_code ?? "Detail Tiket"}
+      maxWidthClass="max-w-2xl"
+      mobileBottomSheet
+      headerLeft={
+        ticket && (
+          <div className="flex flex-col gap-1.5">
+            <div className="flex flex-wrap items-center gap-2">
+              <span className="font-mono text-[13px] font-semibold text-primary tabular-nums">
+                {ticket.ticket_code}
+              </span>
+              <Badge variant="info" className="font-mono">
+                {formatSourceLabel(ticket.source, ticket.metadata)}
+              </Badge>
+              {isSnoozed && (
+                <Badge variant="warning">
+                  Snoozed s/d {formatDateTimeId(ticket.snoozed_until)}
+                </Badge>
+              )}
+            </div>
+            <h3 className="text-[20px] font-semibold tracking-[-0.02em] leading-snug">
+              {ticket.title}
+            </h3>
+          </div>
+        )
+      }
+    >
+      {loading || !ticket ? (
+        <div className="flex flex-col gap-3 py-4 animate-pulse">
+          <div className="h-8 w-full rounded-xl bg-muted" />
+          <div className="h-24 w-full rounded-xl bg-muted" />
+          <div className="h-32 w-full rounded-xl bg-muted" />
+        </div>
+      ) : (
+        <div className="flex flex-col gap-5">
+          {/* Editable Controls */}
+          <div className="flex flex-wrap items-center gap-2">
+            <PillSelect
+              ariaLabel="Ubah status tiket"
+              value={ticket.status}
+              options={STATUS_OPTIONS}
+              onValueChange={(status) => patchTicket({ status }, `Status -> ${status}`)}
+            />
+            <PillSelect
+              ariaLabel="Ubah kategori"
+              value={ticket.bucket}
+              options={BUCKET_OPTIONS}
+              onValueChange={(bucket) =>
+                patchTicket({ bucket }, `Kategori -> ${bucket === "kantor" ? "Kantor" : "Personal"}`)
+              }
+            />
+            <PillSelect
+              ariaLabel="Ubah prioritas"
+              value={ticket.priority}
+              options={PRIORITY_OPTIONS}
+              onValueChange={(priority) => patchTicket({ priority }, `Prioritas -> ${priority}`)}
+            />
+            <input
+              type="date"
+              aria-label="Target tanggal"
+              value={toDateInputValue(ticket.due_at)}
+              onChange={(e) =>
+                patchTicket(
+                  { due_at: e.target.value ? `${e.target.value}T17:00:00.000Z` : null },
+                  e.target.value ? "Deadline diperbarui." : "Deadline dihapus."
+                )
+              }
+              className="px-3 py-1 rounded-full bg-secondary text-secondary-foreground font-mono text-[12px] focus:outline-none focus:ring-2 focus:ring-ring"
+            />
+          </div>
+
+          <div className="flex flex-wrap items-center justify-between gap-3">
+            <PillSwitch
+              id="detail-focus-switch"
+              checked={ticket.is_focused}
+              onCheckedChange={(val) =>
+                patchTicket(
+                  {
+                    is_focused: val,
+                    ...(val && ticket.status === "inbox" ? { status: "in_progress" } : {}),
+                  },
+                  val ? "Dipin ke Fokus Hari Ini." : "Dilepas dari Fokus."
+                )
+              }
+              label="Fokus Hari Ini"
+            />
+
+            <div className="flex items-center gap-2">
+              <SnoozeMenu
+                buttonSize="md"
+                isSnoozed={isSnoozed}
+                onSnooze={(snoozedUntil) =>
+                  patchTicket(
+                    { snoozed_until: snoozedUntil },
+                    snoozedUntil ? "Tiket di-snooze." : "Snooze dibuka."
+                  )
+                }
+              />
+              {ticket.status !== "archived" && (
+                <Button
+                  type="button"
+                  variant="ghost"
+                  size="sm"
+                  onClick={() => {
+                    patchTicket({ status: "archived" }, `${ticket.ticket_code} diarsipkan.`);
+                    onClose();
+                  }}
+                >
+                  <Archive size={14} aria-hidden="true" />
+                  Arsipkan
+                </Button>
+              )}
+            </div>
+          </div>
+
+          {/* Requester & Tracking Link */}
+          <div className="flex flex-wrap items-center justify-between gap-2 px-4 py-2.5 rounded-xl bg-surface border border-border">
+            <div className="flex items-center gap-2 text-[13px] flex-wrap">
+              <User size={16} className="text-muted-foreground shrink-0" aria-hidden="true" />
+              <span className="font-medium">
+                {ticket.requester_name || "Internal / Manual"}
+              </span>
+              {ticket.requester_contact && (
+                <>
+                  <span className="text-muted-foreground">·</span>
+                  {contactLink.kind !== "none" ? (
+                    <a
+                      href={contactLink.href}
+                      target="_blank"
+                      rel="noreferrer"
+                      className="inline-flex items-center gap-1 text-primary hover:underline font-mono text-[12px]"
+                    >
+                      {ticket.requester_contact}
+                      <ExternalLink size={12} aria-hidden="true" />
+                    </a>
+                  ) : (
+                    <span className="text-muted-foreground">{ticket.requester_contact}</span>
+                  )}
+                </>
+              )}
+            </div>
+
+            <Button type="button" variant="soft" size="sm" onClick={copyTrackingLink}>
+              <Link2 size={14} aria-hidden="true" />
+              Salin Link Tracking (/t/...)
+            </Button>
+          </div>
+
+          {/* Raw Description */}
+          <div className="flex flex-col gap-1">
+            <span className="font-mono text-[12px] text-muted-foreground uppercase">
+              Deskripsi Mentah
+            </span>
+            <p className="text-[14px] text-foreground whitespace-pre-wrap leading-relaxed">
+              {ticket.description || ticket.title}
+            </p>
+          </div>
+
+          {/* Dual Note Zones */}
+          <div className="grid grid-cols-1 md:grid-cols-2 gap-4">
+            {/* Internal Notes (Card inset) */}
+            <div className="bg-surface border border-border rounded-2xl p-4 flex flex-col gap-2.5">
+              <div className="flex items-center justify-between gap-2">
+                <span className="text-[15px] font-semibold">Internal Notes</span>
+                <Badge variant="outline">Hanya Anda &amp; AI Agent</Badge>
+              </div>
+              <div className="flex flex-col gap-2">
+                {internalNotes.length === 0 ? (
+                  <p className="text-[13px] text-muted-foreground">
+                    Belum ada catatan internal.
+                  </p>
+                ) : (
+                  internalNotes.map((n) => (
+                    <div
+                      key={n.id}
+                      className="p-2.5 rounded-lg bg-card border border-border flex flex-col gap-1"
+                    >
+                      <div className="flex items-center justify-between text-[11px] text-muted-foreground font-mono">
+                        <span>{n.author_type === "mcp_agent" ? "AI Agent" : "Owner"}</span>
+                        <span>{formatDateTimeId(n.created_at)}</span>
+                      </div>
+                      <p className="text-[13px] text-foreground whitespace-pre-wrap">
+                        {n.content}
+                      </p>
+                    </div>
+                  ))
+                )}
+              </div>
+            </div>
+
+            {/* Public Updates */}
+            <div className="bg-card border border-border rounded-2xl p-4 flex flex-col gap-2.5">
+              <div className="flex items-center justify-between gap-2">
+                <span className="text-[15px] font-semibold">Public Updates</span>
+                <Badge variant="soft">Terlihat di /t/:token</Badge>
+              </div>
+              <div className="flex flex-col gap-2">
+                {publicNotes.length === 0 ? (
+                  <p className="text-[13px] text-muted-foreground">
+                    Belum ada update publik untuk pengirim.
+                  </p>
+                ) : (
+                  publicNotes.map((n) => (
+                    <div
+                      key={n.id}
+                      className="p-2.5 rounded-lg bg-soft/40 border border-border flex flex-col gap-1"
+                    >
+                      <div className="flex items-center justify-between text-[11px] text-muted-foreground font-mono">
+                        <span>{n.author_type === "mcp_agent" ? "AI Agent" : "Owner"}</span>
+                        <span>{formatDateTimeId(n.created_at)}</span>
+                      </div>
+                      <p className="text-[13px] text-foreground whitespace-pre-wrap">
+                        {n.content}
+                      </p>
+                    </div>
+                  ))
+                )}
+              </div>
+            </div>
+          </div>
+
+          {/* Add Note Form (Default Locked to Internal) */}
+          <form onSubmit={handleAddNote} className="flex flex-col gap-2.5 pt-3 border-t border-border">
+            <div className="flex items-center justify-between">
+              <span className="text-[12px] font-semibold text-muted-foreground">
+                Tambah Catatan Baru
+              </span>
+              <div className="inline-flex rounded-full p-0.5 bg-secondary">
+                <button
+                  type="button"
+                  onClick={() => setNoteVis("internal")}
+                  className={cn(
+                    "px-3.5 py-1 rounded-full text-[12px] font-semibold cursor-pointer transition-colors",
+                    noteVis === "internal"
+                      ? "bg-card text-foreground shadow-sm"
+                      : "text-muted-foreground"
+                  )}
+                >
+                  Internal
+                </button>
+                <button
+                  type="button"
+                  onClick={() => setNoteVis("public")}
+                  className={cn(
+                    "px-3.5 py-1 rounded-full text-[12px] font-semibold cursor-pointer transition-colors",
+                    noteVis === "public"
+                      ? "bg-soft text-soft-foreground"
+                      : "text-muted-foreground"
+                  )}
+                >
+                  Public
+                </button>
+              </div>
+            </div>
+
+            <div className="flex gap-2">
+              <input
+                type="text"
+                required
+                value={noteText}
+                onChange={(e) => setNoteText(e.target.value)}
+                placeholder={
+                  noteVis === "internal"
+                    ? "Tulis catatan internal (aman dari klien)..."
+                    : "Tulis update publik (terlihat di halaman /t/:token)..."
+                }
+                className="flex-1 px-4 py-2 rounded-full bg-surface border border-input text-foreground text-[13px] focus:outline-none focus:ring-2 focus:ring-ring"
+              />
+              <Button type="submit" variant="primary" disabled={savingNote}>
+                {savingNote ? "..." : "Simpan"}
+              </Button>
+            </div>
+          </form>
+        </div>
+      )}
+    </Modal>
+  );
+}

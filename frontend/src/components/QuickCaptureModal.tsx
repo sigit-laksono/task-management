@@ -1,0 +1,187 @@
+import { useState, type FormEvent } from "react";
+import { useToast } from "@/components/Toast";
+import { Button, Modal, PillSwitch } from "@/components/ui";
+import { api, ApiError, type Ticket, type TicketBucket, type TicketPriority } from "@/lib/api";
+import { cn } from "@/lib/utils";
+
+export function QuickCaptureModal({
+  open,
+  onOpenChange,
+  defaultBucket = "kantor",
+  onCreated,
+}: {
+  open: boolean;
+  onOpenChange: (open: boolean) => void;
+  defaultBucket?: TicketBucket;
+  onCreated: (ticket: Ticket) => void;
+}) {
+  const { showToast } = useToast();
+  const [title, setTitle] = useState("");
+  const [raw, setRaw] = useState("");
+  const [requester, setRequester] = useState("");
+  const [bucket, setBucket] = useState<TicketBucket>(defaultBucket);
+  const [priority, setPriority] = useState<TicketPriority>("normal");
+  const [isFocused, setIsFocused] = useState(false);
+  const [submitting, setSubmitting] = useState(false);
+
+  async function handleSubmit(e: FormEvent) {
+    e.preventDefault();
+    if (!title.trim()) return;
+    setSubmitting(true);
+    try {
+      const res = await api.owner.createTicket({
+        title: title.trim(),
+        description: raw.trim(),
+        requester_name: requester.trim(),
+        bucket,
+        priority,
+        is_focused: isFocused,
+      });
+      setTitle("");
+      setRaw("");
+      setRequester("");
+      setPriority("normal");
+      setIsFocused(false);
+      onOpenChange(false);
+      onCreated(res.ticket);
+      showToast(
+        isFocused
+          ? `${res.ticket.ticket_code} masuk Fokus Hari Ini!`
+          : `${res.ticket.ticket_code} masuk ke Inbox!`
+      );
+    } catch (err) {
+      showToast(err instanceof ApiError ? err.message : "Gagal menyimpan tiket.");
+    } finally {
+      setSubmitting(false);
+    }
+  }
+
+  return (
+    <Modal
+      open={open}
+      onOpenChange={onOpenChange}
+      title="Quick Capture"
+      mobileBottomSheet
+      headerLeft={
+        <div className="flex items-center gap-2">
+          <span className="w-2.5 h-2.5 rounded-full bg-highlight shrink-0" aria-hidden="true" />
+          <span className="text-[16px] font-semibold tracking-[-0.01em]">
+            Quick Capture
+          </span>
+        </div>
+      }
+    >
+      <form onSubmit={handleSubmit} className="flex flex-col gap-4">
+        <div className="flex flex-col gap-1">
+          <label htmlFor="qc-title" className="text-[12px] font-semibold text-muted-foreground">
+            Ringkasan 1 Baris
+          </label>
+          <input
+            id="qc-title"
+            type="text"
+            required
+            autoFocus
+            value={title}
+            onChange={(e) => setTitle(e.target.value)}
+            placeholder="Contoh: Sizing EKS cluster untuk klien fintech"
+            className="w-full px-3.5 py-2.5 rounded-lg bg-surface border border-input text-foreground text-[14px] focus:outline-none focus:ring-2 focus:ring-ring"
+          />
+        </div>
+
+        <div className="flex flex-col gap-1">
+          <label htmlFor="qc-raw" className="text-[12px] font-semibold text-muted-foreground">
+            Paste Chat WA / Catatan Mentah
+          </label>
+          <textarea
+            id="qc-raw"
+            rows={3}
+            value={raw}
+            onChange={(e) => setRaw(e.target.value)}
+            placeholder="Tempel potongan chat WA atau voice note transcript di sini..."
+            className="w-full px-3.5 py-2.5 rounded-lg bg-surface border border-input text-foreground text-[13px] focus:outline-none focus:ring-2 focus:ring-ring"
+          />
+        </div>
+
+        <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
+          <div className="flex flex-col gap-1">
+            <label
+              htmlFor="qc-requester"
+              className="text-[12px] font-semibold text-muted-foreground"
+            >
+              Pengirim
+            </label>
+            <input
+              id="qc-requester"
+              type="text"
+              value={requester}
+              onChange={(e) => setRequester(e.target.value)}
+              placeholder="Nama klien / rekan"
+              className="w-full px-3.5 py-2 rounded-lg bg-surface border border-input text-foreground text-[13px] focus:outline-none focus:ring-2 focus:ring-ring"
+            />
+          </div>
+
+          <div className="flex flex-col gap-1">
+            <span className="text-[12px] font-semibold text-muted-foreground">Kategori</span>
+            <div className="flex items-center gap-1.5 pt-0.5">
+              {(["kantor", "personal"] as const).map((b) => (
+                <button
+                  key={b}
+                  type="button"
+                  onClick={() => setBucket(b)}
+                  className={cn(
+                    "px-4 py-1.5 rounded-full text-[12px] font-semibold cursor-pointer transition-colors",
+                    bucket === b
+                      ? "bg-primary text-primary-foreground"
+                      : "bg-secondary text-secondary-foreground hover:bg-accent"
+                  )}
+                >
+                  {b === "kantor" ? "Kantor" : "Personal"}
+                </button>
+              ))}
+            </div>
+          </div>
+        </div>
+
+        <div className="flex flex-wrap items-center justify-between gap-3 pt-1">
+          <div className="flex items-center gap-1.5">
+            {(["normal", "high", "urgent"] as const).map((p) => (
+              <button
+                key={p}
+                type="button"
+                onClick={() => setPriority(p)}
+                className={cn(
+                  "px-3 py-1 rounded-full text-[12px] font-semibold cursor-pointer capitalize",
+                  priority === p
+                    ? p === "urgent"
+                      ? "bg-destructive text-destructive-foreground"
+                      : p === "high"
+                        ? "bg-highlight text-highlight-foreground"
+                        : "bg-accent text-accent-foreground border border-border"
+                    : "bg-secondary text-secondary-foreground"
+                )}
+              >
+                {p}
+              </button>
+            ))}
+          </div>
+
+          <PillSwitch
+            id="qc-focus-switch"
+            checked={isFocused}
+            onCheckedChange={setIsFocused}
+            label="Fokus Hari Ini"
+          />
+        </div>
+
+        <div className="flex items-center justify-end gap-2 pt-3 border-t border-border">
+          <Button type="button" variant="secondary" onClick={() => onOpenChange(false)}>
+            Batal
+          </Button>
+          <Button type="submit" variant="ink" disabled={submitting}>
+            {submitting ? "Menyimpan..." : "Simpan Tiket"}
+          </Button>
+        </div>
+      </form>
+    </Modal>
+  );
+}

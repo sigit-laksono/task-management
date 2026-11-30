@@ -1,0 +1,418 @@
+import crypto from "node:crypto";
+import { McpServer } from "@modelcontextprotocol/sdk/server/mcp.js";
+import { StreamableHTTPServerTransport } from "@modelcontextprotocol/sdk/server/streamableHttp.js";
+import { isInitializeRequest } from "@modelcontextprotocol/sdk/types.js";
+import type { FastifyInstance, FastifyReply, FastifyRequest } from "fastify";
+import { z } from "zod";
+import { verifyMcpBearerToken } from "../lib/auth.js";
+import {
+  addNote,
+  buildTrackingUrl,
+  createTicket,
+  getCatchupBrief,
+  getTicketByCodeOrId,
+  listTickets,
+  searchTickets,
+  setAppState,
+  updateTicket,
+} from "../services/ticketService.js";
+
+interface McpSessionEntry {
+  server: McpServer;
+  transport: StreamableHTTPServerTransport;
+  agentName: string;
+}
+
+function jsonToolResult(data: unknown, isError = false) {
+  return {
+    content: [
+      {
+        type: "text" as const,
+        text: JSON.stringify(data, null, 2),
+      },
+    ],
+    ...(isError ? { isError: true } : {}),
+  };
+}
+
+function createRadarMcpServer(getAgentName: () => string): McpServer {
+  const server = new McpServer(
+    {
+      name: "personal-ticket-radar-mcp",
+      version: "1.0.0",
+    },
+    {
+      capabilities: {
+        tools: {},
+      },
+    }
+  );
+
+  server.registerTool(
+    "get_catchup_brief",
+    {
+      title: "Get Catch-Up Brief",
+      description:
+        "Ringkasan pasca-hyperfocus: jumlah Inbox baru, tiket mendekati deadline, tiket stale/dingin, Fokus Hari Ini, dan daftar Waiting on Them. Read-only dan mengabaikan tiket done, archived, serta yang sedang di-snooze.",
+      inputSchema: {
+        stale_days_priority: z
+          .number()
+          .int()
+          .min(1)
+          .max(60)
+          .optional()
+          .default(3)
+          .describe("Batas hari tanpa sentuhan untuk tiket high/urgent (default 3)."),
+        stale_days_normal: z
+          .number()
+          .int()
+          .min(1)
+          .max(90)
+          .optional()
+          .default(5)
+          .describe("Batas hari tanpa sentuhan untuk tiket low/normal (default 5)."),
+      },
+    },
+    async ({ stale_days_priority, stale_days_normal }) => {
+      const brief = await getCatchupBrief({
+        staleDaysPriority: stale_days_priority,
+        staleDaysNormal: stale_days_normal,
+      });
+      return jsonToolResult(brief);
+    }
+  );
+
+  server.registerTool(
+    "list_tickets",
+    {
+      title: "List Tickets",
+      description:
+        "Daftar tiket terfilter berdasarkan bucket (kantor/personal), status, priority, is_focused, dan opsi snooze.",
+      inputSchema: {
+        bucket: z.enum(["kantor", "personal"]).optional(),
+        status: z
+          .enum(["inbox", "queued", "in_progress", "waiting_on_them", "done", "archived"])
+          .optional(),
+        priority: z.enum(["low", "normal", "high", "urgent"]).optional(),
+        is_focused: z.boolean().optional(),
+        include_snoozed: z.boolean().optional().default(false),
+        limit: z.number().int().min(1).max(100).optional().default(50),
+      },
+    },
+    async ({ bucket, status, priority, is_focused, include_snoozed, limit }) => {
+      const items = await listTickets({
+        bucket,
+        status,
+        priority,
+        is_focused,
+        snoozed: include_snoozed ? "include" : "exclude",
+        limit,
+      });
+      return jsonToolResult({ count: items.length, tickets: items });
+    }
+  );
+
+  server.registerTool(
+    "search_tickets",
+    {
+      title: "Search Tickets",
+      description:
+        "Cari tiket atau riwayat request lama di judul, deskripsi, kode REQ, nama pengirim, dan catatan.",
+      inputSchema: {
+        query: z.string().min(1).describe("Kata kunci pencarian."),
+        bucket: z.enum(["kantor", "personal"]).optional(),
+      },
+    },
+    async ({ query, bucket }) => {
+      const items = await searchTickets(query, bucket, 30);
+      return jsonToolResult({ count: items.length, tickets: items });
+    }
+  );
+
+  server.registerTool(
+    "get_ticket",
+    {
+      title: "Get Ticket Detail",
+      description:
+        "Ambil detail lengkap 1 tiket beserta seluruh catatan internal dan public berdasarkan ticket_code (misal REQ-012) atau UUID id.",
+      inputSchema: {
+        ticket_code: z.string().optional().describe("Kode tiket, misalnya REQ-012."),
+        id: z.string().optional().describe("UUID internal tiket jika tidak memakai ticket_code."),
+      },
+    },
+    async ({ ticket_code, id }) => {
+      const key = ticket_code || id;
+      if (!key) {
+        return jsonToolResult({ error: "Provide ticket_code or id." }, true);
+      }
+      const ticket = await getTicketByCodeOrId(key);
+      if (!ticket) {
+        return jsonToolResult({ error: `Ticket '${key}' not found.` }, true);
+      }
+      return jsonToolResult({
+        ticket,
+        tracking_url: buildTrackingUrl(ticket.public_token),
+      });
+    }
+  );
+
+  server.registerTool(
+    "create_ticket",
+    {
+      title: "Create Ticket",
+      description:
+        "Catat tiket baru dari AI Agent ke inbox. Otomatis menyetel source='mcp' dan mengembalikan ticket_code serta link tracking publik.",
+      inputSchema: {
+        title: z.string().min(1).max(250),
+        description: z.string().max(8000).optional().default(""),
+        bucket: z.enum(["kantor", "personal"]).optional().default("kantor"),
+        requester_name: z.string().max(120).optional().default(""),
+        requester_contact: z.string().max(160).optional().default(""),
+        priority: z.enum(["low", "normal", "high", "urgent"]).optional().default("normal"),
+        due_at: z.string().nullable().optional().describe("ISO 8601 timestamp atau YYYY-MM-DD."),
+        metadata: z.record(z.unknown()).optional(),
+      },
+    },
+    async (args) => {
+      const dueAt =
+        args.due_at && /^\d{4}-\d{2}-\d{2}$/.test(args.due_at)
+          ? `${args.due_at}T17:00:00.000Z`
+          : args.due_at ?? null;
+
+      const agentName = getAgentName();
+      const metadata: Record<string, unknown> = {
+        ...(args.metadata ?? {}),
+        ...(agentName ? { agent_name: agentName } : {}),
+      };
+
+      const ticket = await createTicket({
+        title: args.title,
+        description: args.description,
+        bucket: args.bucket,
+        requester_name: args.requester_name,
+        requester_contact: args.requester_contact,
+        priority: args.priority,
+        due_at: dueAt,
+        source: "mcp",
+        metadata,
+      });
+
+      return jsonToolResult({
+        ticket_code: ticket.ticket_code,
+        tracking_url: buildTrackingUrl(ticket.public_token),
+        ticket,
+      });
+    }
+  );
+
+  server.registerTool(
+    "update_ticket",
+    {
+      title: "Update Ticket",
+      description:
+        "Ubah status, bucket (kantor/personal), prioritas, deadline, snooze, atau pin Fokus Hari Ini. Otomatis memperbarui last_touched_at. Untuk membatalkan/menghapus tiket, ubah status menjadi 'archived' (tidak ada hard delete).",
+      inputSchema: {
+        ticket_code: z.string().optional().describe("Kode tiket, misalnya REQ-012."),
+        id: z.string().optional().describe("UUID tiket jika tidak memakai ticket_code."),
+        status: z
+          .enum(["inbox", "queued", "in_progress", "waiting_on_them", "done", "archived"])
+          .optional(),
+        bucket: z.enum(["kantor", "personal"]).optional(),
+        priority: z.enum(["low", "normal", "high", "urgent"]).optional(),
+        due_at: z.string().nullable().optional(),
+        snoozed_until: z.string().nullable().optional(),
+        is_focused: z.boolean().optional(),
+        metadata: z.record(z.unknown()).optional(),
+      },
+    },
+    async ({ ticket_code, id, due_at, ...rest }) => {
+      const key = ticket_code || id;
+      if (!key) {
+        return jsonToolResult({ error: "Provide ticket_code or id." }, true);
+      }
+
+      const normalizedDue =
+        due_at && /^\d{4}-\d{2}-\d{2}$/.test(due_at) ? `${due_at}T17:00:00.000Z` : due_at;
+
+      const updated = await updateTicket(key, {
+        ...rest,
+        due_at: normalizedDue,
+      });
+
+      if (!updated) {
+        return jsonToolResult({ error: `Ticket '${key}' not found.` }, true);
+      }
+
+      return jsonToolResult({ ticket: updated });
+    }
+  );
+
+  server.registerTool(
+    "add_note",
+    {
+      title: "Add Note",
+      description:
+        "Tambahkan catatan pada tiket. Default visibility wajib 'internal' (privat hanya untuk owner & AI Agent). Gunakan visibility='public' HANYA jika secara eksplisit diminta menampilkan update ke pengirim di halaman tracking publik.",
+      inputSchema: {
+        ticket_code: z.string().optional().describe("Kode tiket, misalnya REQ-012."),
+        id: z.string().optional().describe("UUID tiket jika tidak memakai ticket_code."),
+        content: z.string().min(1).max(8000),
+        visibility: z.enum(["internal", "public"]).optional().default("internal"),
+      },
+    },
+    async ({ ticket_code, id, content, visibility }) => {
+      const key = ticket_code || id;
+      if (!key) {
+        return jsonToolResult({ error: "Provide ticket_code or id." }, true);
+      }
+
+      const note = await addNote(key, {
+        content,
+        authorType: "mcp_agent",
+        visibility: visibility ?? "internal",
+      });
+
+      if (!note) {
+        return jsonToolResult({ error: `Ticket '${key}' not found.` }, true);
+      }
+
+      return jsonToolResult({ note });
+    }
+  );
+
+  return server;
+}
+
+function extractAgentName(request: FastifyRequest): string {
+  const headerName = request.headers["x-agent-name"];
+  if (typeof headerName === "string" && headerName.trim()) {
+    return headerName.trim().slice(0, 64);
+  }
+  const body = request.body as { params?: { clientInfo?: { name?: string } } } | undefined;
+  const clientInfoName = body?.params?.clientInfo?.name;
+  if (typeof clientInfoName === "string" && clientInfoName.trim()) {
+    return clientInfoName.trim().slice(0, 64);
+  }
+  return "mcp-client";
+}
+
+function verifyBearerOrReject(request: FastifyRequest, reply: FastifyReply): boolean {
+  if (!verifyMcpBearerToken(request.headers.authorization)) {
+    reply.code(401).send({
+      jsonrpc: "2.0",
+      error: { code: -32001, message: "Unauthorized: valid Bearer token required" },
+      id: null,
+    });
+    return false;
+  }
+  return true;
+}
+
+export async function registerMcpRoutes(app: FastifyInstance): Promise<void> {
+  const sessions = new Map<string, McpSessionEntry>();
+
+  app.post("/mcp", async (request, reply) => {
+    if (!verifyBearerOrReject(request, reply)) return;
+
+    const sessionIdHeader = request.headers["mcp-session-id"];
+    const sessionId = typeof sessionIdHeader === "string" ? sessionIdHeader : undefined;
+
+    if (sessionId) {
+      const existing = sessions.get(sessionId);
+      if (!existing) {
+        return reply.code(404).send({
+          jsonrpc: "2.0",
+          error: { code: -32001, message: "MCP session not found" },
+          id: null,
+        });
+      }
+      reply.hijack();
+      await existing.transport.handleRequest(request.raw, reply.raw, request.body);
+      return;
+    }
+
+    if (isInitializeRequest(request.body)) {
+      let agentName = extractAgentName(request);
+      const server = createRadarMcpServer(() => agentName);
+
+      const transport = new StreamableHTTPServerTransport({
+        sessionIdGenerator: () => crypto.randomUUID(),
+        onsessioninitialized: (sid) => {
+          sessions.set(sid, { server, transport, agentName });
+        },
+      });
+
+      transport.onclose = () => {
+        if (transport.sessionId) {
+          sessions.delete(transport.sessionId);
+        }
+      };
+
+      await server.connect(transport);
+      await setAppState("last_mcp_agent", {
+        name: agentName,
+        at: new Date().toISOString(),
+      }).catch(() => {});
+
+      reply.hijack();
+      await transport.handleRequest(request.raw, reply.raw, request.body);
+      return;
+    }
+
+    // Stateless fallback for direct JSON-RPC calls without prior session handshake
+    const agentName = extractAgentName(request);
+    const server = createRadarMcpServer(() => agentName);
+    const transport = new StreamableHTTPServerTransport({
+      sessionIdGenerator: undefined,
+    });
+
+    await server.connect(transport);
+    await setAppState("last_mcp_agent", {
+      name: agentName,
+      at: new Date().toISOString(),
+    }).catch(() => {});
+
+    reply.raw.on("close", () => {
+      transport.close().catch(() => {});
+      server.close().catch(() => {});
+    });
+
+    reply.hijack();
+    await transport.handleRequest(request.raw, reply.raw, request.body);
+  });
+
+  app.get("/mcp", async (request, reply) => {
+    if (!verifyBearerOrReject(request, reply)) return;
+
+    const sessionId = request.headers["mcp-session-id"];
+    if (typeof sessionId !== "string" || !sessions.has(sessionId)) {
+      return reply.code(400).send({
+        jsonrpc: "2.0",
+        error: { code: -32000, message: "Invalid or missing mcp-session-id header" },
+        id: null,
+      });
+    }
+
+    const entry = sessions.get(sessionId)!;
+    reply.hijack();
+    await entry.transport.handleRequest(request.raw, reply.raw);
+  });
+
+  app.delete("/mcp", async (request, reply) => {
+    if (!verifyBearerOrReject(request, reply)) return;
+
+    const sessionId = request.headers["mcp-session-id"];
+    if (typeof sessionId !== "string" || !sessions.has(sessionId)) {
+      return reply.code(404).send({
+        jsonrpc: "2.0",
+        error: { code: -32001, message: "MCP session not found" },
+        id: null,
+      });
+    }
+
+    const entry = sessions.get(sessionId)!;
+    reply.hijack();
+    await entry.transport.handleRequest(request.raw, reply.raw);
+    sessions.delete(sessionId);
+  });
+}

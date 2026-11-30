@@ -1,0 +1,547 @@
+import crypto from "node:crypto";
+import { getEnv } from "../config/env.js";
+import { query, withTransaction } from "../db/pool.js";
+import type {
+  NoteAuthorType,
+  NoteVisibility,
+  TicketBucket,
+  TicketNoteRow,
+  TicketPriority,
+  TicketRow,
+  TicketSource,
+  TicketStatus,
+} from "../db/types.js";
+
+const UUID_REGEX =
+  /^[0-9a-f]{8}-[0-9a-f]{4}-[1-5][0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/i;
+
+export interface CreateTicketInput {
+  title: string;
+  description?: string;
+  bucket?: TicketBucket;
+  status?: TicketStatus;
+  priority?: TicketPriority;
+  is_focused?: boolean;
+  requester_name?: string;
+  requester_contact?: string;
+  source: TicketSource;
+  due_at?: string | null;
+  metadata?: Record<string, unknown>;
+}
+
+export interface ListTicketsFilter {
+  bucket?: TicketBucket;
+  status?: TicketStatus;
+  priority?: TicketPriority;
+  is_focused?: boolean;
+  snoozed?: "exclude" | "include" | "only";
+  q?: string;
+  limit?: number;
+}
+
+export interface UpdateTicketInput {
+  title?: string;
+  description?: string;
+  bucket?: TicketBucket;
+  status?: TicketStatus;
+  priority?: TicketPriority;
+  is_focused?: boolean;
+  due_at?: string | null;
+  snoozed_until?: string | null;
+  metadata?: Record<string, unknown>;
+}
+
+export interface AddNoteInput {
+  content: string;
+  authorType: NoteAuthorType;
+  visibility?: NoteVisibility;
+}
+
+export interface TicketWithNotes extends TicketRow {
+  notes: TicketNoteRow[];
+}
+
+export function buildTrackingUrl(publicToken: string): string {
+  const base = getEnv().APP_BASE_URL.replace(/\/$/, "");
+  return `${base}/t/${publicToken}`;
+}
+
+export async function createTicket(input: CreateTicketInput): Promise<TicketRow> {
+  const publicToken = crypto.randomBytes(24).toString("base64url");
+  const bucket = input.bucket ?? "kantor";
+  const status = input.status ?? (input.is_focused ? "in_progress" : "inbox");
+  const priority = input.priority ?? "normal";
+  const isFocused = Boolean(input.is_focused);
+  const dueAt = input.due_at ? new Date(input.due_at) : null;
+
+  const res = await query<TicketRow>(
+    `INSERT INTO tickets (
+      title, description, bucket, status, priority, is_focused,
+      requester_name, requester_contact, source, public_token, due_at, metadata
+    )
+    VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12::jsonb)
+    RETURNING *`,
+    [
+      input.title.trim(),
+      (input.description ?? "").trim(),
+      bucket,
+      status,
+      priority,
+      isFocused,
+      (input.requester_name ?? "").trim(),
+      (input.requester_contact ?? "").trim(),
+      input.source,
+      publicToken,
+      dueAt,
+      JSON.stringify(input.metadata ?? {}),
+    ]
+  );
+
+  return res.rows[0]!;
+}
+
+export async function listTickets(filter: ListTicketsFilter = {}): Promise<TicketRow[]> {
+  const conditions: string[] = [];
+  const params: unknown[] = [];
+  let idx = 1;
+
+  if (filter.bucket) {
+    conditions.push(`t.bucket = $${idx++}`);
+    params.push(filter.bucket);
+  }
+
+  if (filter.status) {
+    conditions.push(`t.status = $${idx++}`);
+    params.push(filter.status);
+  } else {
+    conditions.push(`t.status <> 'archived'`);
+  }
+
+  if (filter.priority) {
+    conditions.push(`t.priority = $${idx++}`);
+    params.push(filter.priority);
+  }
+
+  if (typeof filter.is_focused === "boolean") {
+    conditions.push(`t.is_focused = $${idx++}`);
+    params.push(filter.is_focused);
+  }
+
+  const snoozedMode = filter.snoozed ?? "exclude";
+  if (snoozedMode === "exclude") {
+    conditions.push(`(t.snoozed_until IS NULL OR t.snoozed_until <= NOW())`);
+  } else if (snoozedMode === "only") {
+    conditions.push(
+      `(t.snoozed_until IS NOT NULL AND t.snoozed_until > NOW() AND t.status NOT IN ('done', 'archived'))`
+    );
+  }
+
+  if (filter.q && filter.q.trim()) {
+    const pattern = `%${filter.q.trim()}%`;
+    conditions.push(`(
+      t.ticket_code ILIKE $${idx} OR
+      t.title ILIKE $${idx} OR
+      t.description ILIKE $${idx} OR
+      t.requester_name ILIKE $${idx} OR
+      EXISTS (
+        SELECT 1 FROM ticket_notes n
+        WHERE n.ticket_id = t.id AND n.content ILIKE $${idx}
+      )
+    )`);
+    params.push(pattern);
+    idx += 1;
+  }
+
+  const limit = Math.min(Math.max(filter.limit ?? 100, 1), 200);
+  params.push(limit);
+
+  const whereClause = conditions.length > 0 ? `WHERE ${conditions.join(" AND ")}` : "";
+
+  const res = await query<TicketRow>(
+    `SELECT t.*
+     FROM tickets t
+     ${whereClause}
+     ORDER BY
+       t.is_focused DESC,
+       CASE t.priority
+         WHEN 'urgent' THEN 4
+         WHEN 'high' THEN 3
+         WHEN 'normal' THEN 2
+         ELSE 1
+       END DESC,
+       t.due_at ASC NULLS LAST,
+       t.created_at DESC
+     LIMIT $${idx}`,
+    params
+  );
+
+  return res.rows;
+}
+
+export async function searchTickets(
+  queryText: string,
+  bucket?: TicketBucket,
+  limit = 30
+): Promise<TicketRow[]> {
+  return listTickets({
+    q: queryText,
+    bucket,
+    snoozed: "include",
+    limit,
+  });
+}
+
+async function resolveTicketRow(codeOrId: string): Promise<TicketRow | null> {
+  const trimmed = codeOrId.trim();
+  if (!trimmed) return null;
+
+  const isUuid = UUID_REGEX.test(trimmed);
+  const res = await query<TicketRow>(
+    isUuid
+      ? "SELECT * FROM tickets WHERE id = $1 LIMIT 1"
+      : "SELECT * FROM tickets WHERE UPPER(ticket_code) = UPPER($1) LIMIT 1",
+    [trimmed]
+  );
+
+  return res.rows[0] ?? null;
+}
+
+export async function getTicketByCodeOrId(codeOrId: string): Promise<TicketWithNotes | null> {
+  const ticket = await resolveTicketRow(codeOrId);
+  if (!ticket) return null;
+
+  const notesRes = await query<TicketNoteRow>(
+    `SELECT * FROM ticket_notes WHERE ticket_id = $1 ORDER BY created_at ASC`,
+    [ticket.id]
+  );
+
+  return {
+    ...ticket,
+    notes: notesRes.rows,
+  };
+}
+
+export async function updateTicket(
+  codeOrId: string,
+  patch: UpdateTicketInput
+): Promise<TicketRow | null> {
+  const existing = await resolveTicketRow(codeOrId);
+  if (!existing) return null;
+
+  const sets: string[] = [];
+  const params: unknown[] = [];
+  let idx = 1;
+
+  if (patch.title !== undefined) {
+    sets.push(`title = $${idx++}`);
+    params.push(patch.title.trim());
+  }
+  if (patch.description !== undefined) {
+    sets.push(`description = $${idx++}`);
+    params.push(patch.description.trim());
+  }
+  if (patch.bucket !== undefined) {
+    sets.push(`bucket = $${idx++}`);
+    params.push(patch.bucket);
+  }
+  if (patch.status !== undefined) {
+    sets.push(`status = $${idx++}`);
+    params.push(patch.status);
+  }
+  if (patch.priority !== undefined) {
+    sets.push(`priority = $${idx++}`);
+    params.push(patch.priority);
+  }
+
+  let effectiveFocused = patch.is_focused;
+  const snoozeDate =
+    patch.snoozed_until === undefined
+      ? undefined
+      : patch.snoozed_until === null
+        ? null
+        : new Date(patch.snoozed_until);
+
+  // Keep Fokus Hari Ini clean when a ticket is parked, waiting, done, or archived
+  if (
+    effectiveFocused === undefined &&
+    ((patch.status &&
+      (patch.status === "done" ||
+        patch.status === "archived" ||
+        patch.status === "waiting_on_them")) ||
+      (snoozeDate && snoozeDate.getTime() > Date.now()))
+  ) {
+    effectiveFocused = false;
+  }
+
+  if (effectiveFocused !== undefined) {
+    sets.push(`is_focused = $${idx++}`);
+    params.push(effectiveFocused);
+  }
+
+  if (patch.due_at !== undefined) {
+    sets.push(`due_at = $${idx++}`);
+    params.push(patch.due_at === null ? null : new Date(patch.due_at));
+  }
+
+  if (snoozeDate !== undefined) {
+    sets.push(`snoozed_until = $${idx++}`);
+    params.push(snoozeDate);
+  }
+
+  if (patch.metadata !== undefined) {
+    sets.push(`metadata = tickets.metadata || $${idx++}::jsonb`);
+    params.push(JSON.stringify(patch.metadata));
+  }
+
+  sets.push(`last_touched_at = NOW()`);
+  sets.push(`updated_at = NOW()`);
+
+  params.push(existing.id);
+
+  const res = await query<TicketRow>(
+    `UPDATE tickets SET ${sets.join(", ")} WHERE id = $${idx} RETURNING *`,
+    params
+  );
+
+  return res.rows[0] ?? null;
+}
+
+export async function addNote(
+  codeOrId: string,
+  input: AddNoteInput
+): Promise<TicketNoteRow | null> {
+  const ticket = await resolveTicketRow(codeOrId);
+  if (!ticket) return null;
+
+  const visibility: NoteVisibility = input.visibility ?? "internal";
+
+  return withTransaction(async (client) => {
+    const noteRes = await client.query<TicketNoteRow>(
+      `INSERT INTO ticket_notes (ticket_id, author_type, visibility, content)
+       VALUES ($1, $2, $3, $4)
+       RETURNING *`,
+      [ticket.id, input.authorType, visibility, input.content.trim()]
+    );
+
+    await client.query(
+      `UPDATE tickets SET last_touched_at = NOW(), updated_at = NOW() WHERE id = $1`,
+      [ticket.id]
+    );
+
+    return noteRes.rows[0]!;
+  });
+}
+
+export async function setAppState(key: string, value: Record<string, unknown>): Promise<void> {
+  await query(
+    `INSERT INTO app_state (key, value, updated_at)
+     VALUES ($1, $2::jsonb, NOW())
+     ON CONFLICT (key)
+     DO UPDATE SET value = EXCLUDED.value, updated_at = NOW()`,
+    [key, JSON.stringify(value)]
+  );
+}
+
+export async function getAppState<T = Record<string, unknown>>(
+  key: string
+): Promise<{ value: T; updated_at: Date } | null> {
+  const res = await query<{ value: T; updated_at: Date }>(
+    `SELECT value, updated_at FROM app_state WHERE key = $1 LIMIT 1`,
+    [key]
+  );
+  return res.rows[0] ?? null;
+}
+
+export interface CatchupBrief {
+  counts: {
+    all_active: number;
+    kantor: number;
+    personal: number;
+    inbox: number;
+    queued: number;
+    in_progress: number;
+    waiting_on_them: number;
+    done: number;
+    snoozed: number;
+  };
+  inbox_count: number;
+  due_soon_count: number;
+  overdue_count: number;
+  stale_count: number;
+  stale_tickets: TicketRow[];
+  due_soon_tickets: TicketRow[];
+  focused_tickets: TicketRow[];
+  waiting_tickets: TicketRow[];
+  last_owner_seen_at: string | null;
+  last_mcp_agent: { name: string; seen_at: string } | null;
+}
+
+export async function getCatchupBrief(options?: {
+  staleDaysPriority?: number;
+  staleDaysNormal?: number;
+}): Promise<CatchupBrief> {
+  const staleDaysPriority = options?.staleDaysPriority ?? 3;
+  const staleDaysNormal = options?.staleDaysNormal ?? 5;
+
+  const countsRes = await query<{
+    all_active: string;
+    kantor: string;
+    personal: string;
+    inbox: string;
+    queued: string;
+    in_progress: string;
+    waiting_on_them: string;
+    done: string;
+    snoozed: string;
+  }>(`
+    SELECT
+      COUNT(*) FILTER (WHERE status NOT IN ('done', 'archived') AND (snoozed_until IS NULL OR snoozed_until <= NOW())) AS all_active,
+      COUNT(*) FILTER (WHERE bucket = 'kantor' AND status NOT IN ('done', 'archived') AND (snoozed_until IS NULL OR snoozed_until <= NOW())) AS kantor,
+      COUNT(*) FILTER (WHERE bucket = 'personal' AND status NOT IN ('done', 'archived') AND (snoozed_until IS NULL OR snoozed_until <= NOW())) AS personal,
+      COUNT(*) FILTER (WHERE status = 'inbox' AND (snoozed_until IS NULL OR snoozed_until <= NOW())) AS inbox,
+      COUNT(*) FILTER (WHERE status = 'queued' AND (snoozed_until IS NULL OR snoozed_until <= NOW())) AS queued,
+      COUNT(*) FILTER (WHERE status = 'in_progress' AND (snoozed_until IS NULL OR snoozed_until <= NOW())) AS in_progress,
+      COUNT(*) FILTER (WHERE status = 'waiting_on_them' AND (snoozed_until IS NULL OR snoozed_until <= NOW())) AS waiting_on_them,
+      COUNT(*) FILTER (WHERE status = 'done') AS done,
+      COUNT(*) FILTER (WHERE snoozed_until IS NOT NULL AND snoozed_until > NOW() AND status NOT IN ('done', 'archived')) AS snoozed
+    FROM tickets
+  `);
+
+  const staleRes = await query<TicketRow>(
+    `SELECT *
+     FROM tickets
+     WHERE status NOT IN ('done', 'archived')
+       AND (snoozed_until IS NULL OR snoozed_until <= NOW())
+       AND (
+         (priority IN ('high', 'urgent') AND last_touched_at < NOW() - make_interval(days => $1))
+         OR
+         (priority IN ('low', 'normal') AND last_touched_at < NOW() - make_interval(days => $2))
+       )
+     ORDER BY last_touched_at ASC
+     LIMIT 20`,
+    [staleDaysPriority, staleDaysNormal]
+  );
+
+  const dueSoonRes = await query<TicketRow>(
+    `SELECT *
+     FROM tickets
+     WHERE status NOT IN ('done', 'archived')
+       AND (snoozed_until IS NULL OR snoozed_until <= NOW())
+       AND due_at IS NOT NULL
+       AND due_at <= NOW() + INTERVAL '48 hours'
+     ORDER BY due_at ASC
+     LIMIT 20`
+  );
+
+  const focusedRes = await query<TicketRow>(
+    `SELECT *
+     FROM tickets
+     WHERE is_focused = TRUE
+       AND status NOT IN ('done', 'archived')
+       AND (snoozed_until IS NULL OR snoozed_until <= NOW())
+     ORDER BY due_at ASC NULLS LAST, updated_at DESC
+     LIMIT 5`
+  );
+
+  const waitingRes = await query<TicketRow>(
+    `SELECT *
+     FROM tickets
+     WHERE status = 'waiting_on_them'
+       AND (snoozed_until IS NULL OR snoozed_until <= NOW())
+     ORDER BY last_touched_at ASC
+     LIMIT 20`
+  );
+
+  const [ownerState, mcpState] = await Promise.all([
+    getAppState<{ at?: string }>("last_owner_seen"),
+    getAppState<{ name?: string; at?: string }>("last_mcp_agent"),
+  ]);
+
+  const raw = countsRes.rows[0]!;
+  const nowMs = Date.now();
+  const overdueCount = dueSoonRes.rows.filter(
+    (t) => t.due_at && new Date(t.due_at).getTime() < nowMs
+  ).length;
+
+  return {
+    counts: {
+      all_active: Number(raw.all_active),
+      kantor: Number(raw.kantor),
+      personal: Number(raw.personal),
+      inbox: Number(raw.inbox),
+      queued: Number(raw.queued),
+      in_progress: Number(raw.in_progress),
+      waiting_on_them: Number(raw.waiting_on_them),
+      done: Number(raw.done),
+      snoozed: Number(raw.snoozed),
+    },
+    inbox_count: Number(raw.inbox),
+    due_soon_count: dueSoonRes.rows.length,
+    overdue_count: overdueCount,
+    stale_count: staleRes.rows.length,
+    stale_tickets: staleRes.rows,
+    due_soon_tickets: dueSoonRes.rows,
+    focused_tickets: focusedRes.rows,
+    waiting_tickets: waitingRes.rows,
+    last_owner_seen_at: ownerState?.value?.at ?? ownerState?.updated_at.toISOString() ?? null,
+    last_mcp_agent:
+      mcpState?.value?.name && mcpState?.value?.at
+        ? { name: mcpState.value.name, seen_at: mcpState.value.at }
+        : null,
+  };
+}
+
+export interface PublicTrackingView {
+  ticket_code: string;
+  title: string;
+  description: string;
+  status: Exclude<TicketStatus, "archived">;
+  due_at: Date | null;
+  created_at: Date;
+  updated_at: Date;
+  public_notes: Array<{
+    id: string;
+    author_type: NoteAuthorType;
+    content: string;
+    created_at: Date;
+  }>;
+}
+
+export async function getPublicTrackByToken(
+  token: string
+): Promise<PublicTrackingView | null> {
+  const trimmed = token.trim();
+  if (!trimmed) return null;
+
+  const ticketRes = await query<TicketRow>(
+    `SELECT * FROM tickets WHERE public_token = $1 AND status <> 'archived' LIMIT 1`,
+    [trimmed]
+  );
+
+  const ticket = ticketRes.rows[0];
+  if (!ticket) return null;
+
+  const notesRes = await query<TicketNoteRow>(
+    `SELECT id, author_type, content, created_at
+     FROM ticket_notes
+     WHERE ticket_id = $1 AND visibility = 'public'
+     ORDER BY created_at DESC`,
+    [ticket.id]
+  );
+
+  return {
+    ticket_code: ticket.ticket_code,
+    title: ticket.title,
+    description: ticket.description,
+    status: ticket.status as Exclude<TicketStatus, "archived">,
+    due_at: ticket.due_at,
+    created_at: ticket.created_at,
+    updated_at: ticket.updated_at,
+    public_notes: notesRes.rows.map((n) => ({
+      id: n.id,
+      author_type: n.author_type,
+      content: n.content,
+      created_at: n.created_at,
+    })),
+  };
+}
