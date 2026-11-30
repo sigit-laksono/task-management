@@ -43,6 +43,8 @@ type TriageTab = "antre" | "waiting_on_them" | "done" | "snoozed";
 
 const DONE_TAB_DAYS = 14;
 const DEFAULT_FOCUS_LIMIT = 3;
+const AUTO_REFRESH_MS = 60_000;
+const DUE_SOON_MS = 48 * 60 * 60 * 1000;
 
 export function DashboardPage() {
   const navigate = useNavigate();
@@ -71,7 +73,12 @@ export function DashboardPage() {
 
   const closeDetail = useCallback(() => setDetailCode(null), []);
 
-  const refreshData = useCallback(async () => {
+  const refreshInFlightRef = useRef(false);
+
+  /** `background` refreshes (polling, tab focus) skip overlapping runs and never show error toasts. */
+  const refreshData = useCallback(async (background = false) => {
+    if (background && refreshInFlightRef.current) return;
+    refreshInFlightRef.current = true;
     const isFirst = !firstFetchDoneRef.current;
     firstFetchDoneRef.current = true;
     try {
@@ -100,11 +107,28 @@ export function DashboardPage() {
         navigate("/login", { replace: true });
         return;
       }
-      showToast(err instanceof ApiError ? err.message : "Gagal memuat data.");
+      if (!background) {
+        showToast(err instanceof ApiError ? err.message : "Gagal memuat data.");
+      }
     } finally {
+      refreshInFlightRef.current = false;
       setLoading(false);
     }
   }, [navigate, showToast]);
+
+  // Keep the radar fresh: tickets created by an AI Agent show up without a manual reload.
+  useEffect(() => {
+    if (checkingAuth) return;
+    const refreshIfVisible = () => {
+      if (document.visibilityState === "visible") refreshData(true);
+    };
+    document.addEventListener("visibilitychange", refreshIfVisible);
+    const timer = window.setInterval(refreshIfVisible, AUTO_REFRESH_MS);
+    return () => {
+      document.removeEventListener("visibilitychange", refreshIfVisible);
+      window.clearInterval(timer);
+    };
+  }, [checkingAuth, refreshData]);
 
   useEffect(() => {
     api.auth
@@ -120,9 +144,32 @@ export function DashboardPage() {
       .catch(() => navigate("/login", { replace: true }));
   }, [navigate, refreshData]);
 
+  // Shortcuts: Ctrl+K or "/" focuses search, "N" opens Quick Capture.
   useEffect(() => {
+    function focusSearch() {
+      searchInputRef.current?.focus();
+      searchInputRef.current?.select();
+    }
     function onKeyDown(e: KeyboardEvent) {
+      const dialogOpen = Boolean(document.querySelector('[role="dialog"]'));
       if ((e.ctrlKey || e.metaKey) && e.key.toLowerCase() === "k") {
+        e.preventDefault();
+        if (!dialogOpen) focusSearch();
+        return;
+      }
+      const target = e.target as HTMLElement | null;
+      const typing =
+        target !== null &&
+        (target.tagName === "INPUT" ||
+          target.tagName === "TEXTAREA" ||
+          target.tagName === "SELECT" ||
+          target.isContentEditable);
+      if (typing || dialogOpen || e.ctrlKey || e.metaKey || e.altKey) return;
+
+      if (e.key === "/") {
+        e.preventDefault();
+        focusSearch();
+      } else if (e.key.toLowerCase() === "n") {
         e.preventDefault();
         setQuickCaptureOpen(true);
       }
@@ -247,6 +294,30 @@ export function DashboardPage() {
     return filteredActive.filter((t) => t.status === activeTab);
   }, [activeTab, antreItems, filteredActive, filteredDone, filteredSnoozed]);
 
+  // All counters on screen come from the same loaded lists, so sidebar, tabs and banner always agree.
+  const bucketCounts = useMemo(
+    () => ({
+      all: tickets.length,
+      kantor: tickets.filter((t) => t.bucket === "kantor").length,
+      personal: tickets.filter((t) => t.bucket === "personal").length,
+    }),
+    [tickets]
+  );
+
+  const radar = useMemo(() => {
+    const soon = Date.now() + DUE_SOON_MS;
+    return {
+      newCount: filteredActive.filter((t) => t.status === "inbox").length,
+      staleCount: filteredActive.filter((t) => isTicketStale(t)).length,
+      dueSoonCount: filteredActive.filter(
+        (t) => t.due_at !== null && new Date(t.due_at).getTime() <= soon
+      ).length,
+    };
+  }, [filteredActive]);
+
+  const bucketSuffix =
+    activeBucket === "all" ? "" : ` di ${activeBucket === "kantor" ? "Kantor" : "Personal"}`;
+
   const isSearching = searchResults !== null;
   const listItems = isSearching ? searchResults : triageItems;
 
@@ -262,10 +333,7 @@ export function DashboardPage() {
     ? `Terakhir cek ${formatRelativeTime(catchup.last_owner_seen_at).toLowerCase()}`
     : "Sesi aktif pertama";
 
-  const hasAlerts =
-    (catchup?.inbox_count ?? 0) > 0 ||
-    (catchup?.stale_count ?? 0) > 0 ||
-    (catchup?.due_soon_count ?? 0) > 0;
+  const hasAlerts = radar.newCount > 0 || radar.staleCount > 0 || radar.dueSoonCount > 0;
 
   return (
     <div className="min-h-screen flex flex-col md:flex-row bg-background text-foreground pb-24 md:pb-0">
@@ -346,7 +414,7 @@ export function DashboardPage() {
             <button
               type="button"
               onClick={() => setQuickCaptureOpen(true)}
-              title="Quick Capture (Ctrl+K)"
+              title="Quick Capture (N)"
               aria-label="Quick Capture"
               className="w-10 h-10 rounded-full text-rail-foreground/70 hover:text-rail-foreground hover:bg-white/10 flex items-center justify-center transition-colors cursor-pointer"
             >
@@ -392,19 +460,19 @@ export function DashboardPage() {
                     key: "all" as const,
                     label: "Semua",
                     dot: "bg-primary",
-                    count: catchup?.counts.all_active ?? filteredActive.length,
+                    count: bucketCounts.all,
                   },
                   {
                     key: "kantor" as const,
                     label: "Kantor",
                     dot: "bg-info",
-                    count: catchup?.counts.kantor ?? 0,
+                    count: bucketCounts.kantor,
                   },
                   {
                     key: "personal" as const,
                     label: "Personal",
                     dot: "bg-muted-foreground",
-                    count: catchup?.counts.personal ?? 0,
+                    count: bucketCounts.personal,
                   },
                 ]
               ).map((item) => (
@@ -446,7 +514,7 @@ export function DashboardPage() {
               >
                 <span>Nunggu Orang</span>
                 <span className="font-mono text-[12px] px-1.5 py-0.5 rounded-full bg-warning text-warning-foreground tabular-nums">
-                  {catchup?.counts.waiting_on_them ?? tabCounts.waiting_on_them}
+                  {tabCounts.waiting_on_them}
                 </span>
               </button>
               <button
@@ -461,7 +529,7 @@ export function DashboardPage() {
               >
                 <span>Snoozed</span>
                 <span className="font-mono text-[12px] px-1.5 py-0.5 rounded-full bg-secondary text-secondary-foreground tabular-nums">
-                  {catchup?.counts.snoozed ?? tabCounts.snoozed}
+                  {tabCounts.snoozed}
                 </span>
               </button>
             </div>
@@ -523,6 +591,12 @@ export function DashboardPage() {
                   type="search"
                   value={searchQuery}
                   onChange={(e) => setSearchQuery(e.target.value)}
+                  onKeyDown={(e) => {
+                    if (e.key === "Escape") {
+                      setSearchQuery("");
+                      e.currentTarget.blur();
+                    }
+                  }}
                   placeholder="Cari REQ / nama / catatan..."
                   aria-label="Cari tiket"
                   className="w-full pl-9 pr-14 py-2 rounded-full bg-card border border-input text-foreground placeholder:text-muted-foreground text-[13px] focus:outline-none focus:ring-2 focus:ring-ring"
@@ -538,9 +612,11 @@ export function DashboardPage() {
                 size="md"
                 onClick={() => setQuickCaptureOpen(true)}
                 className="hidden md:inline-flex"
+                title="Shortcut: N"
               >
                 <Plus size={17} aria-hidden="true" />
                 Quick Capture
+                <kbd className="ml-1 px-1.5 rounded-sm bg-card/20 font-mono text-[11px]">N</kbd>
               </Button>
             </div>
           </header>
@@ -551,15 +627,15 @@ export function DashboardPage() {
               [
                 {
                   key: "all" as const,
-                  label: `Semua (${catchup?.counts.all_active ?? filteredActive.length})`,
+                  label: `Semua (${bucketCounts.all})`,
                 },
                 {
                   key: "kantor" as const,
-                  label: `Kantor (${catchup?.counts.kantor ?? 0})`,
+                  label: `Kantor (${bucketCounts.kantor})`,
                 },
                 {
                   key: "personal" as const,
-                  label: `Personal (${catchup?.counts.personal ?? 0})`,
+                  label: `Personal (${bucketCounts.personal})`,
                 },
               ]
             ).map((item) => (
@@ -588,17 +664,15 @@ export function DashboardPage() {
               <div className="flex items-start sm:items-center gap-3">
                 <Radar size={20} className="shrink-0 mt-0.5 sm:mt-0 text-highlight" />
                 <p className="text-[14px]">
-                  <strong className="font-semibold">Catch-Up Radar:</strong>{" "}
-                  <span className="font-mono font-semibold tabular-nums">
-                    {catchup?.inbox_count ?? 0}
-                  </span>{" "}
+                  <strong className="font-semibold">Catch-Up Radar{bucketSuffix}:</strong>{" "}
+                  <span className="font-mono font-semibold tabular-nums">{radar.newCount}</span>{" "}
                   tiket baru di Antre ·{" "}
                   <span className="font-mono font-semibold tabular-nums">
-                    {catchup?.stale_count ?? 0}
+                    {radar.staleCount}
                   </span>{" "}
                   tiket mulai dingin ·{" "}
                   <span className="font-mono font-semibold tabular-nums">
-                    {catchup?.due_soon_count ?? 0}
+                    {radar.dueSoonCount}
                   </span>{" "}
                   deadline dekat.
                 </p>

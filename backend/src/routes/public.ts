@@ -1,5 +1,6 @@
 import type { FastifyInstance } from "fastify";
 import { z } from "zod";
+import { normalizeDueDate } from "../lib/dates.js";
 import { RateLimiter } from "../lib/rateLimit.js";
 import {
   buildTrackingUrl,
@@ -23,17 +24,13 @@ function deriveTitle(description: string): string {
   return `${firstLine.slice(0, 87).trimEnd()}...`;
 }
 
-function normalizeDueDate(raw: string | null | undefined): string | null {
-  if (!raw) return null;
-  const trimmed = raw.trim();
-  if (!trimmed) return null;
-  // Support HTML date input YYYY-MM-DD by anchoring to 17:00 local-ish / 10:00Z or end-of-day
-  if (/^\d{4}-\d{2}-\d{2}$/.test(trimmed)) {
-    return `${trimmed}T17:00:00.000Z`;
+/** The public form must never fail on a weird date, so an invalid value just means "no deadline". */
+function safeDueDate(raw: string | null | undefined): string | null {
+  try {
+    return normalizeDueDate(raw) ?? null;
+  } catch {
+    return null;
   }
-  const parsed = new Date(trimmed);
-  if (Number.isNaN(parsed.getTime())) return null;
-  return parsed.toISOString();
 }
 
 export async function registerPublicRoutes(app: FastifyInstance): Promise<void> {
@@ -61,7 +58,7 @@ export async function registerPublicRoutes(app: FastifyInstance): Promise<void> 
     }
 
     const title = data.title && data.title.length > 0 ? data.title : deriveTitle(data.description);
-    const dueAt = normalizeDueDate(data.due_at);
+    const dueAt = safeDueDate(data.due_at);
 
     const ticket = await createTicket({
       title,

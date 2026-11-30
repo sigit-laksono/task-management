@@ -7,7 +7,7 @@ import {
   DropdownMenuItem,
   DropdownMenuTrigger,
 } from "@/components/ui";
-import { getSnoozeTargetIso } from "@/lib/utils";
+import { SNOOZE_WAKE_TIME, getSnoozeTargetIso, wibDateTimeIso } from "@/lib/utils";
 
 export function SnoozeMenu({
   isSnoozed,
@@ -40,7 +40,7 @@ export function SnoozeMenu({
           disabled={!customDate}
           onClick={() => {
             if (!customDate) return;
-            onSnooze(new Date(`${customDate}T08:30:00`).toISOString());
+            onSnooze(wibDateTimeIso(customDate, SNOOZE_WAKE_TIME));
             setCustomMode(false);
             setCustomDate("");
           }}

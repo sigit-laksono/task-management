@@ -24,6 +24,10 @@ export function formatRelativeTime(iso: string | Date | null | undefined): strin
   return future ? `${days} hari lagi` : `${days} hari lalu`;
 }
 
+/** The app uses one fixed timezone (WIB), independent of the browser's timezone. */
+export const APP_TIMEZONE = "Asia/Jakarta";
+const APP_UTC_OFFSET = "+07:00";
+
 export function formatDateId(iso: string | Date | null | undefined): string {
   if (!iso) return "";
   const date = typeof iso === "string" ? new Date(iso) : iso;
@@ -33,6 +37,7 @@ export function formatDateId(iso: string | Date | null | undefined): string {
     day: "numeric",
     month: "short",
     year: "numeric",
+    timeZone: APP_TIMEZONE,
   }).format(date);
 }
 
@@ -45,6 +50,18 @@ export function formatDateTimeId(iso: string | Date | null | undefined): string 
     month: "short",
     hour: "2-digit",
     minute: "2-digit",
+    timeZone: APP_TIMEZONE,
+  }).format(date);
+}
+
+/** Calendar date (YYYY-MM-DD) of an instant, in WIB. */
+export function toWibDateString(date: Date): string {
+  // en-CA formats as YYYY-MM-DD.
+  return new Intl.DateTimeFormat("en-CA", {
+    year: "numeric",
+    month: "2-digit",
+    day: "2-digit",
+    timeZone: APP_TIMEZONE,
   }).format(date);
 }
 
@@ -52,6 +69,17 @@ export function toDateInputValue(iso: string | null | undefined): string {
   if (!iso) return "";
   const d = new Date(iso);
   if (Number.isNaN(d.getTime())) return "";
+  return toWibDateString(d);
+}
+
+/** Instant for a WIB calendar date + clock time, e.g. ("2025-02-10", "08:30"). */
+export function wibDateTimeIso(dateStr: string, time: string): string {
+  return new Date(`${dateStr}T${time}:00${APP_UTC_OFFSET}`).toISOString();
+}
+
+function addDaysToDateString(dateStr: string, days: number): string {
+  const d = new Date(`${dateStr}T00:00:00Z`);
+  d.setUTCDate(d.getUTCDate() + days);
   return d.toISOString().slice(0, 10);
 }
 
@@ -111,22 +139,22 @@ export function formatSourceLabel(
   return "Manual";
 }
 
+export const SNOOZE_WAKE_TIME = "08:30";
+
+/** Snooze presets wake up at 08:30 WIB. */
 export function getSnoozeTargetIso(
-  preset: "tomorrow_morning" | "three_days" | "next_monday"
+  preset: "tomorrow_morning" | "three_days" | "next_monday",
+  now: Date = new Date()
 ): string {
-  const now = new Date();
-  const target = new Date(now);
+  const todayWib = toWibDateString(now);
+  let days: number;
   if (preset === "tomorrow_morning") {
-    target.setDate(target.getDate() + 1);
-    target.setHours(8, 30, 0, 0);
+    days = 1;
   } else if (preset === "three_days") {
-    target.setDate(target.getDate() + 3);
-    target.setHours(8, 30, 0, 0);
+    days = 3;
   } else {
-    const day = target.getDay(); // 0=Sun, 1=Mon
-    const diff = day === 0 ? 1 : 8 - day;
-    target.setDate(target.getDate() + diff);
-    target.setHours(8, 30, 0, 0);
+    const weekday = new Date(`${todayWib}T00:00:00Z`).getUTCDay(); // 0=Sun, 1=Mon
+    days = weekday === 0 ? 1 : 8 - weekday;
   }
-  return target.toISOString();
+  return wibDateTimeIso(addDaysToDateString(todayWib, days), SNOOZE_WAKE_TIME);
 }

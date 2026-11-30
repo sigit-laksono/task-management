@@ -5,6 +5,7 @@ import { isInitializeRequest } from "@modelcontextprotocol/sdk/types.js";
 import type { FastifyInstance, FastifyReply, FastifyRequest } from "fastify";
 import { z } from "zod";
 import { verifyMcpBearerToken } from "../lib/auth.js";
+import { InvalidDateError, normalizeDueDate } from "../lib/dates.js";
 import { FOCUS_LIMIT, TicketRuleError } from "../services/ticketRules.js";
 import {
   addNote,
@@ -170,15 +171,23 @@ function createRadarMcpServer(getAgentName: () => string): McpServer {
         requester_name: z.string().max(120).optional().default(""),
         requester_contact: z.string().max(160).optional().default(""),
         priority: z.enum(["low", "normal", "high", "urgent"]).optional().default("normal"),
-        due_at: z.string().nullable().optional().describe("ISO 8601 timestamp atau YYYY-MM-DD."),
+        due_at: z
+          .string()
+          .nullable()
+          .optional()
+          .describe(
+            "Deadline. YYYY-MM-DD berarti akhir hari itu dalam WIB (23:59 Asia/Jakarta). Bisa juga ISO 8601 lengkap dengan offset."
+          ),
         metadata: z.record(z.unknown()).optional(),
       },
     },
     async (args) => {
-      const dueAt =
-        args.due_at && /^\d{4}-\d{2}-\d{2}$/.test(args.due_at)
-          ? `${args.due_at}T17:00:00.000Z`
-          : args.due_at ?? null;
+      let dueAt: string | null;
+      try {
+        dueAt = normalizeDueDate(args.due_at) ?? null;
+      } catch (err) {
+        return jsonToolResult({ error: (err as Error).message }, true);
+      }
 
       const agentName = getAgentName();
       const metadata: Record<string, unknown> = {
@@ -225,8 +234,18 @@ Untuk membatalkan/menghapus tiket, ubah status menjadi 'archived' (tidak ada har
           .optional(),
         bucket: z.enum(["kantor", "personal"]).optional(),
         priority: z.enum(["low", "normal", "high", "urgent"]).optional(),
-        due_at: z.string().nullable().optional(),
-        snoozed_until: z.string().nullable().optional(),
+        due_at: z
+          .string()
+          .nullable()
+          .optional()
+          .describe(
+            "Deadline. YYYY-MM-DD berarti akhir hari itu dalam WIB (23:59 Asia/Jakarta). null menghapus deadline."
+          ),
+        snoozed_until: z
+          .string()
+          .nullable()
+          .optional()
+          .describe("ISO 8601 dengan offset, misal 2025-02-10T08:30:00+07:00. null membuka snooze."),
         is_focused: z.boolean().optional(),
         metadata: z.record(z.unknown()).optional(),
         swap_out_ticket_code: z
@@ -243,17 +262,17 @@ Untuk membatalkan/menghapus tiket, ubah status menjadi 'archived' (tidak ada har
         return jsonToolResult({ error: "Provide ticket_code or id." }, true);
       }
 
-      const normalizedDue =
-        due_at && /^\d{4}-\d{2}-\d{2}$/.test(due_at) ? `${due_at}T17:00:00.000Z` : due_at;
-
       let updated;
       try {
         updated = await updateTicket(key, {
           ...rest,
-          due_at: normalizedDue,
+          due_at: normalizeDueDate(due_at),
           swap_out_code: swap_out_ticket_code,
         });
       } catch (err) {
+        if (err instanceof InvalidDateError) {
+          return jsonToolResult({ error: err.message }, true);
+        }
         if (err instanceof TicketRuleError) {
           const focused = Array.isArray(err.details.focused)
             ? (err.details.focused as Array<{ ticket_code: string; title: string }>).map((t) => ({

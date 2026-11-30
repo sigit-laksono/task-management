@@ -228,7 +228,8 @@ export function TicketDetailModal({
               value={toDateInputValue(ticket.due_at)}
               onChange={(e) =>
                 patchTicket(
-                  { due_at: e.target.value ? `${e.target.value}T17:00:00.000Z` : null },
+                  // Send the plain date; the server turns it into 23:59 WIB of that day.
+                  { due_at: e.target.value || null },
                   e.target.value ? "Deadline diperbarui." : "Deadline dihapus."
                 )
               }

@@ -1,5 +1,6 @@
 import type { FastifyInstance, FastifyReply } from "fastify";
 import { z } from "zod";
+import { InvalidDateError, normalizeDueDate } from "../lib/dates.js";
 import { TicketRuleError } from "../services/ticketRules.js";
 import { requireAdmin } from "./auth.js";
 import {
@@ -25,6 +26,9 @@ const statusEnum = z.enum([
 function sendRuleError(reply: FastifyReply, err: unknown) {
   if (err instanceof TicketRuleError) {
     return reply.code(err.httpStatus).send({ error: err.message, code: err.code, ...err.details });
+  }
+  if (err instanceof InvalidDateError) {
+    return reply.code(400).send({ error: err.message });
   }
   throw err;
 }
@@ -130,16 +134,12 @@ export async function registerTicketRoutes(app: FastifyInstance): Promise<void> 
       }
 
       const data = parsed.data;
-      const dueAt =
-        data.due_at && /^\d{4}-\d{2}-\d{2}$/.test(data.due_at)
-          ? `${data.due_at}T17:00:00.000Z`
-          : data.due_at ?? null;
 
       let ticket;
       try {
         ticket = await createTicket({
           ...data,
-          due_at: dueAt,
+          due_at: normalizeDueDate(data.due_at) ?? null,
           source: "manual",
         });
       } catch (err) {
@@ -176,14 +176,12 @@ export async function registerTicketRoutes(app: FastifyInstance): Promise<void> 
           });
         }
 
-        const patch = { ...parsed.data };
-        if (patch.due_at && /^\d{4}-\d{2}-\d{2}$/.test(patch.due_at)) {
-          patch.due_at = `${patch.due_at}T17:00:00.000Z`;
-        }
-
         let updated;
         try {
-          updated = await updateTicket(request.params.code, patch);
+          updated = await updateTicket(request.params.code, {
+            ...parsed.data,
+            due_at: normalizeDueDate(parsed.data.due_at),
+          });
         } catch (err) {
           return sendRuleError(reply, err);
         }
