@@ -27,6 +27,10 @@ export interface Ticket {
   due_at: string | null;
   snoozed_until: string | null;
   metadata: Record<string, unknown>;
+  next_action: string;
+  waiting_for: string;
+  waiting_since: string | null;
+  follow_up_at: string | null;
   last_touched_at: string;
   created_at: string;
   updated_at: string;
@@ -62,6 +66,8 @@ export interface CatchupBrief {
   overdue_count: number;
   stale_count: number;
   stale_tickets: Ticket[];
+  follow_up_due_count: number;
+  follow_up_due_tickets: Ticket[];
   due_soon_tickets: Ticket[];
   focused_tickets: Ticket[];
   waiting_tickets: Ticket[];
@@ -84,6 +90,63 @@ export interface PublicTrackingData {
     content: string;
     created_at: string;
   }>;
+}
+
+export type TicketPatch = Partial<{
+  title: string;
+  description: string;
+  bucket: TicketBucket;
+  status: TicketStatus;
+  priority: TicketPriority;
+  is_focused: boolean;
+  due_at: string | null;
+  snoozed_until: string | null;
+  requester_name: string;
+  requester_contact: string;
+  next_action: string;
+  waiting_for: string;
+  follow_up_at: string | null;
+  swap_out_code: string;
+}>;
+
+/** Fields a patch can restore, used to build an Undo for an action. */
+const UNDOABLE_FIELDS = [
+  "title",
+  "description",
+  "bucket",
+  "status",
+  "priority",
+  "due_at",
+  "snoozed_until",
+  "requester_name",
+  "requester_contact",
+  "next_action",
+  "waiting_for",
+  "follow_up_at",
+] as const;
+
+/**
+ * Builds the patch that reverts `patch` on `before`.
+ * Changing status into or out of Nunggu Orang also touches the waiting fields, so those are restored too.
+ */
+export function buildUndoPatch(before: Ticket, patch: TicketPatch): TicketPatch {
+  const undo: Record<string, unknown> = {};
+  for (const field of UNDOABLE_FIELDS) {
+    if (field in patch) undo[field] = before[field];
+  }
+  // Snoozing or status changes can move a ticket between Antre / Dikerjakan / Nunggu Orang,
+  // so an undo always puts the status back, plus the waiting bookkeeping when it was waiting.
+  undo.status = before.status;
+  if (before.status === "waiting_on_them") {
+    undo.waiting_for = before.waiting_for;
+    undo.follow_up_at = before.follow_up_at;
+  }
+  if (before.snoozed_until && new Date(before.snoozed_until).getTime() > Date.now()) {
+    undo.snoozed_until = before.snoozed_until;
+  } else if ("snoozed_until" in patch) {
+    undo.snoozed_until = null;
+  }
+  return undo as TicketPatch;
 }
 
 export class ApiError extends Error {
@@ -193,6 +256,7 @@ export const api = {
       requester_name?: string;
       requester_contact?: string;
       due_at?: string | null;
+      next_action?: string;
       swap_out_code?: string;
     }) =>
       requestJson<{ ticket: Ticket; tracking_url: string }>("/api/tickets", {
@@ -205,20 +269,7 @@ export const api = {
         `/api/tickets/${encodeURIComponent(code)}`
       ),
 
-    updateTicket: (
-      code: string,
-      patch: Partial<{
-        title: string;
-        description: string;
-        bucket: TicketBucket;
-        status: TicketStatus;
-        priority: TicketPriority;
-        is_focused: boolean;
-        due_at: string | null;
-        snoozed_until: string | null;
-        swap_out_code: string;
-      }>
-    ) =>
+    updateTicket: (code: string, patch: TicketPatch) =>
       requestJson<{ ticket: Ticket }>(`/api/tickets/${encodeURIComponent(code)}`, {
         method: "PATCH",
         body: JSON.stringify(patch),

@@ -1,6 +1,6 @@
 import assert from "node:assert/strict";
 import { describe, it } from "node:test";
-import { resolveCreateStatus, resolveStatusPatch } from "./ticketRules.js";
+import { resolveCreateStatus, resolveStatusPatch, resolveWaitingPatch } from "./ticketRules.js";
 
 const now = new Date("2025-01-10T10:00:00Z");
 const future = new Date("2025-01-11T01:30:00Z");
@@ -93,6 +93,52 @@ describe("resolveStatusPatch", () => {
       now
     );
     assert.equal(r.snoozed_until, undefined);
+  });
+});
+
+describe("resolveWaitingPatch", () => {
+  const defaultFollowUp = new Date("2025-01-13T01:30:00Z");
+
+  it("entering Nunggu Orang starts the clock with a default follow-up", () => {
+    const r = resolveWaitingPatch("queued", "waiting_on_them", {}, defaultFollowUp, now);
+    assert.equal(r.waiting_since, now);
+    assert.equal(r.follow_up_at, defaultFollowUp);
+    assert.equal(r.waiting_for, "");
+  });
+
+  it("entering with explicit values keeps them (including no follow-up)", () => {
+    const r = resolveWaitingPatch(
+      "in_progress",
+      "waiting_on_them",
+      { waiting_for: "  akses console dari Budi ", follow_up_at: null },
+      defaultFollowUp,
+      now
+    );
+    assert.equal(r.waiting_for, "akses console dari Budi");
+    assert.equal(r.follow_up_at, null);
+  });
+
+  it("leaving Nunggu Orang clears the waiting fields", () => {
+    const r = resolveWaitingPatch("waiting_on_them", "in_progress", {}, defaultFollowUp, now);
+    assert.deepEqual(r, { waiting_for: "", waiting_since: null, follow_up_at: null });
+  });
+
+  it("editing while waiting does not restart the clock", () => {
+    const r = resolveWaitingPatch(
+      "waiting_on_them",
+      "waiting_on_them",
+      { follow_up_at: future },
+      defaultFollowUp,
+      now
+    );
+    assert.equal(r.waiting_since, undefined);
+    assert.equal(r.follow_up_at, future);
+    assert.equal(r.waiting_for, undefined);
+  });
+
+  it("waiting fields are ignored on tickets that are not waiting", () => {
+    const r = resolveWaitingPatch("queued", "queued", { waiting_for: "x" }, defaultFollowUp, now);
+    assert.deepEqual(r, { waiting_for: undefined, waiting_since: undefined, follow_up_at: undefined });
   });
 });
 

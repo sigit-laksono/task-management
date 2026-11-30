@@ -2,11 +2,15 @@ import crypto from "node:crypto";
 import type { PoolClient } from "pg";
 import { getEnv } from "../config/env.js";
 import { query, withTransaction } from "../db/pool.js";
+import { wibMorningInDays } from "../lib/dates.js";
 import {
   FOCUS_LIMIT,
+  FOLLOW_UP_DEFAULT_DAYS,
   TicketRuleError,
   resolveCreateStatus,
   resolveStatusPatch,
+  resolveWaitingPatch,
+  type ResolvedWaiting,
 } from "./ticketRules.js";
 import type {
   NoteAuthorType,
@@ -34,6 +38,7 @@ export interface CreateTicketInput {
   source: TicketSource;
   due_at?: string | null;
   metadata?: Record<string, unknown>;
+  next_action?: string;
   /** When Fokus is full, return this in_progress ticket to Antre to make room. */
   swap_out_code?: string;
 }
@@ -63,6 +68,11 @@ export interface UpdateTicketInput {
   due_at?: string | null;
   snoozed_until?: string | null;
   metadata?: Record<string, unknown>;
+  requester_name?: string;
+  requester_contact?: string;
+  next_action?: string;
+  waiting_for?: string;
+  follow_up_at?: string | null;
   /** When Fokus is full, return this in_progress ticket to Antre to make room. */
   swap_out_code?: string;
 }
@@ -149,9 +159,9 @@ export async function createTicket(input: CreateTicketInput): Promise<TicketRow>
     const res = await client.query<TicketRow>(
       `INSERT INTO tickets (
         title, description, bucket, status, priority, is_focused,
-        requester_name, requester_contact, source, public_token, due_at, metadata
+        requester_name, requester_contact, source, public_token, due_at, metadata, next_action
       )
-      VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12::jsonb)
+      VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12::jsonb, $13)
       RETURNING *`,
       [
         input.title.trim(),
@@ -166,6 +176,7 @@ export async function createTicket(input: CreateTicketInput): Promise<TicketRow>
         publicToken,
         dueAt,
         JSON.stringify(input.metadata ?? {}),
+        (input.next_action ?? "").trim(),
       ]
     );
 
@@ -226,6 +237,8 @@ export async function listTickets(filter: ListTicketsFilter = {}): Promise<Ticke
       t.title ILIKE $${idx} OR
       t.description ILIKE $${idx} OR
       t.requester_name ILIKE $${idx} OR
+      t.next_action ILIKE $${idx} OR
+      t.waiting_for ILIKE $${idx} OR
       EXISTS (
         SELECT 1 FROM ticket_notes n
         WHERE n.ticket_id = t.id AND n.content ILIKE $${idx}
@@ -343,7 +356,24 @@ export async function updateTicket(
       await claimFocusSlot(client, existing.id, patch.swap_out_code);
     }
 
-    return applyTicketUpdate(client, existing, patch, resolved);
+    const now = new Date();
+    const waiting = resolveWaitingPatch(
+      existing.status,
+      resolved.status,
+      {
+        waiting_for: patch.waiting_for,
+        follow_up_at:
+          patch.follow_up_at === undefined
+            ? undefined
+            : patch.follow_up_at === null
+              ? null
+              : new Date(patch.follow_up_at),
+      },
+      wibMorningInDays(now, FOLLOW_UP_DEFAULT_DAYS),
+      now
+    );
+
+    return applyTicketUpdate(client, existing, patch, resolved, waiting);
   });
 }
 
@@ -351,11 +381,34 @@ async function applyTicketUpdate(
   client: PoolClient,
   existing: TicketRow,
   patch: UpdateTicketInput,
-  resolved: ReturnType<typeof resolveStatusPatch>
+  resolved: ReturnType<typeof resolveStatusPatch>,
+  waiting: ResolvedWaiting
 ): Promise<TicketRow | null> {
   const sets: string[] = [];
   const params: unknown[] = [];
   let idx = 1;
+
+  const textFields = ["requester_name", "requester_contact", "next_action"] as const;
+  for (const field of textFields) {
+    const value = patch[field];
+    if (value !== undefined) {
+      sets.push(`${field} = $${idx++}`);
+      params.push(value.trim());
+    }
+  }
+
+  if (waiting.waiting_for !== undefined) {
+    sets.push(`waiting_for = $${idx++}`);
+    params.push(waiting.waiting_for);
+  }
+  if (waiting.waiting_since !== undefined) {
+    sets.push(`waiting_since = $${idx++}`);
+    params.push(waiting.waiting_since);
+  }
+  if (waiting.follow_up_at !== undefined) {
+    sets.push(`follow_up_at = $${idx++}`);
+    params.push(waiting.follow_up_at);
+  }
 
   if (patch.title !== undefined) {
     sets.push(`title = $${idx++}`);
@@ -471,6 +524,9 @@ export interface CatchupBrief {
   overdue_count: number;
   stale_count: number;
   stale_tickets: TicketRow[];
+  /** Nunggu Orang tickets whose follow-up date has passed: time to chase. */
+  follow_up_due_count: number;
+  follow_up_due_tickets: TicketRow[];
   due_soon_tickets: TicketRow[];
   focused_tickets: TicketRow[];
   waiting_tickets: TicketRow[];
@@ -510,10 +566,11 @@ export async function getCatchupBrief(options?: {
     FROM tickets
   `);
 
+  // Nunggu Orang is tracked by its follow-up date instead of going "cold".
   const staleRes = await query<TicketRow>(
     `SELECT *
      FROM tickets
-     WHERE status NOT IN ('done', 'archived')
+     WHERE status NOT IN ('done', 'archived', 'waiting_on_them')
        AND (snoozed_until IS NULL OR snoozed_until <= NOW())
        AND (
          (priority IN ('high', 'urgent') AND last_touched_at < NOW() - make_interval(days => $1))
@@ -554,6 +611,17 @@ export async function getCatchupBrief(options?: {
      LIMIT 20`
   );
 
+  const followUpRes = await query<TicketRow>(
+    `SELECT *
+     FROM tickets
+     WHERE status = 'waiting_on_them'
+       AND follow_up_at IS NOT NULL
+       AND follow_up_at <= NOW()
+       AND (snoozed_until IS NULL OR snoozed_until <= NOW())
+     ORDER BY follow_up_at ASC
+     LIMIT 20`
+  );
+
   const [ownerState, mcpState] = await Promise.all([
     getAppState<{ at?: string }>("last_owner_seen"),
     getAppState<{ name?: string; at?: string }>("last_mcp_agent"),
@@ -582,6 +650,8 @@ export async function getCatchupBrief(options?: {
     overdue_count: overdueCount,
     stale_count: staleRes.rows.length,
     stale_tickets: staleRes.rows,
+    follow_up_due_count: followUpRes.rows.length,
+    follow_up_due_tickets: followUpRes.rows,
     due_soon_tickets: dueSoonRes.rows,
     focused_tickets: focusedRes.rows,
     waiting_tickets: waitingRes.rows,

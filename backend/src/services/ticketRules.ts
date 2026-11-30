@@ -70,6 +70,57 @@ export function resolveStatusPatch(
   };
 }
 
+export const FOLLOW_UP_DEFAULT_DAYS = 3;
+
+export interface WaitingPatch {
+  waiting_for?: string;
+  /** undefined = untouched, null = no follow-up. */
+  follow_up_at?: Date | null;
+}
+
+export interface ResolvedWaiting {
+  waiting_for: string | undefined;
+  waiting_since: Date | null | undefined;
+  follow_up_at: Date | null | undefined;
+}
+
+/**
+ * Nunggu Orang bookkeeping. `undefined` in the result means "leave the column untouched".
+ * - Entering waiting: start the clock, default follow-up in 3 days (08:30 WIB), fresh "waiting for" text.
+ * - Leaving waiting: the wait is over, clear all waiting fields.
+ * - Staying in waiting: apply edits as given.
+ * - Never waiting: waiting fields are ignored.
+ */
+export function resolveWaitingPatch(
+  currentStatus: TicketStatus,
+  nextStatus: TicketStatus,
+  patch: WaitingPatch,
+  defaultFollowUp: Date,
+  now: Date = new Date()
+): ResolvedWaiting {
+  const wasWaiting = currentStatus === "waiting_on_them";
+  const isWaiting = nextStatus === "waiting_on_them";
+
+  if (!wasWaiting && isWaiting) {
+    return {
+      waiting_for: patch.waiting_for?.trim() ?? "",
+      waiting_since: now,
+      follow_up_at: patch.follow_up_at !== undefined ? patch.follow_up_at : defaultFollowUp,
+    };
+  }
+  if (wasWaiting && !isWaiting) {
+    return { waiting_for: "", waiting_since: null, follow_up_at: null };
+  }
+  if (isWaiting) {
+    return {
+      waiting_for: patch.waiting_for?.trim(),
+      waiting_since: undefined,
+      follow_up_at: patch.follow_up_at,
+    };
+  }
+  return { waiting_for: undefined, waiting_since: undefined, follow_up_at: undefined };
+}
+
 /** Initial status for a newly created ticket. */
 export function resolveCreateStatus(input: {
   status?: TicketStatus;

@@ -5,7 +5,7 @@ import { isInitializeRequest } from "@modelcontextprotocol/sdk/types.js";
 import type { FastifyInstance, FastifyReply, FastifyRequest } from "fastify";
 import { z } from "zod";
 import { verifyMcpBearerToken } from "../lib/auth.js";
-import { InvalidDateError, normalizeDueDate } from "../lib/dates.js";
+import { InvalidDateError, normalizeDueDate, normalizeMorningDate } from "../lib/dates.js";
 import { FOCUS_LIMIT, TicketRuleError } from "../services/ticketRules.js";
 import {
   addNote,
@@ -55,7 +55,7 @@ function createRadarMcpServer(getAgentName: () => string): McpServer {
     {
       title: "Get Catch-Up Brief",
       description:
-        "Ringkasan pasca-hyperfocus: jumlah Inbox baru, tiket mendekati deadline, tiket stale/dingin, Fokus Hari Ini, dan daftar Waiting on Them. Read-only dan mengabaikan tiket done, archived, serta yang sedang di-snooze.",
+        "Ringkasan pasca-hyperfocus: jumlah tiket baru (inbox), tiket mendekati deadline, tiket stale/dingin, Fokus Hari Ini, daftar Nunggu Orang, dan tiket Nunggu Orang yang sudah lewat tanggal follow-up (follow_up_due_tickets). Tiket Nunggu Orang tidak dihitung dingin; pakai follow_up_due. Read-only dan mengabaikan tiket done, archived, serta yang sedang di-snooze.",
       inputSchema: {
         stale_days_priority: z
           .number()
@@ -179,6 +179,13 @@ function createRadarMcpServer(getAgentName: () => string): McpServer {
             "Deadline. YYYY-MM-DD berarti akhir hari itu dalam WIB (23:59 Asia/Jakarta). Bisa juga ISO 8601 lengkap dengan offset."
           ),
         metadata: z.record(z.unknown()).optional(),
+        next_action: z
+          .string()
+          .max(160)
+          .optional()
+          .describe(
+            "Satu kalimat pendek: langkah fisik berikutnya yang harus dilakukan owner, misal 'Kirim draft sizing ke Budi'."
+          ),
       },
     },
     async (args) => {
@@ -205,6 +212,7 @@ function createRadarMcpServer(getAgentName: () => string): McpServer {
         due_at: dueAt,
         source: "mcp",
         metadata,
+        next_action: args.next_action,
       });
 
       return jsonToolResult({
@@ -225,6 +233,8 @@ Model status yang dilihat owner: Antre (inbox/queued), Dikerjakan (in_progress =
 - status 'in_progress' atau is_focused=true memasukkan tiket ke Fokus. is_focused=false mengembalikannya ke Antre (queued).
 - Jika Fokus penuh, tool mengembalikan error FOCUS_FULL beserta daftar tiket fokus. Tanyakan ke owner tiket mana yang dikembalikan ke Antre, lalu panggil ulang dengan swap_out_ticket_code. Jangan memilih sendiri.
 - Snooze pada tiket in_progress memindahkannya ke Antre.
+- Saat memindahkan ke waiting_on_them, isi waiting_for (nunggu apa dari siapa). follow_up_at default 3 hari lagi jam 08:30 WIB. Keluar dari waiting_on_them menghapus waiting_for dan follow_up_at.
+- next_action: satu kalimat langkah berikutnya, tampil di kartu tiket. Perbarui saat konteks berubah.
 Untuk membatalkan/menghapus tiket, ubah status menjadi 'archived' (tidak ada hard delete).`,
       inputSchema: {
         ticket_code: z.string().optional().describe("Kode tiket, misalnya REQ-012."),
@@ -248,6 +258,21 @@ Untuk membatalkan/menghapus tiket, ubah status menjadi 'archived' (tidak ada har
           .describe("ISO 8601 dengan offset, misal 2025-02-10T08:30:00+07:00. null membuka snooze."),
         is_focused: z.boolean().optional(),
         metadata: z.record(z.unknown()).optional(),
+        requester_name: z.string().max(120).optional(),
+        requester_contact: z.string().max(160).optional(),
+        next_action: z.string().max(160).optional().describe("Langkah berikutnya, satu kalimat."),
+        waiting_for: z
+          .string()
+          .max(160)
+          .optional()
+          .describe("Hanya untuk waiting_on_them: nunggu apa dari siapa."),
+        follow_up_at: z
+          .string()
+          .nullable()
+          .optional()
+          .describe(
+            "Hanya untuk waiting_on_them: kapan menagih. YYYY-MM-DD berarti 08:30 WIB hari itu. null = tanpa follow-up."
+          ),
         swap_out_ticket_code: z
           .string()
           .optional()
@@ -256,7 +281,15 @@ Untuk membatalkan/menghapus tiket, ubah status menjadi 'archived' (tidak ada har
           ),
       },
     },
-    async ({ ticket_code, id, due_at, swap_out_ticket_code, ...rest }) => {
+    async ({
+      ticket_code,
+      id,
+      due_at,
+      snoozed_until,
+      follow_up_at,
+      swap_out_ticket_code,
+      ...rest
+    }) => {
       const key = ticket_code || id;
       if (!key) {
         return jsonToolResult({ error: "Provide ticket_code or id." }, true);
@@ -267,6 +300,8 @@ Untuk membatalkan/menghapus tiket, ubah status menjadi 'archived' (tidak ada har
         updated = await updateTicket(key, {
           ...rest,
           due_at: normalizeDueDate(due_at),
+          snoozed_until: normalizeMorningDate(snoozed_until),
+          follow_up_at: normalizeMorningDate(follow_up_at),
           swap_out_code: swap_out_ticket_code,
         });
       } catch (err) {

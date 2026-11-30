@@ -32,6 +32,10 @@ export interface TicketRow {
   due_at: Date | null;
   snoozed_until: Date | null;
   metadata: Record<string, unknown>;
+  next_action: string;
+  waiting_for: string;
+  waiting_since: Date | null;
+  follow_up_at: Date | null;
   last_touched_at: Date;
   created_at: Date;
   updated_at: Date;

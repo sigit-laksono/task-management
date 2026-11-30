@@ -1,6 +1,16 @@
-import { Archive, ArrowDownToLine, ExternalLink, Link2, Play, User } from "lucide-react";
+import {
+  Archive,
+  ArrowDownToLine,
+  ArrowRight,
+  ExternalLink,
+  Hourglass,
+  Link2,
+  Play,
+  User,
+} from "lucide-react";
 import { useEffect, useState, type FormEvent } from "react";
 import type { FocusSwapRequest } from "@/components/FocusSwapDialog";
+import { InlineEdit } from "@/components/InlineEdit";
 import { SnoozeMenu } from "@/components/SnoozeMenu";
 import { useToast } from "@/components/Toast";
 import { Badge, Button, Modal, PillSelect } from "@/components/ui";
@@ -8,6 +18,7 @@ import { STATUS_LABEL } from "@/lib/status";
 import {
   api,
   ApiError,
+  buildUndoPatch,
   getFocusFullTickets,
   type NoteVisibility,
   type TicketBucket,
@@ -18,7 +29,9 @@ import {
 import {
   cn,
   formatDateTimeId,
+  formatRelativeTime,
   formatSourceLabel,
+  isFollowUpDue,
   parseContactHref,
   toDateInputValue,
 } from "@/lib/utils";
@@ -144,6 +157,39 @@ export function TicketDetailModal({
     }
   }
 
+  /** Archive closes the dialog, so the toast's "Batalkan" is clickable right away. */
+  async function archiveWithUndo() {
+    if (!ticket) return;
+    const before = ticket;
+    const code = before.ticket_code;
+    onClose();
+    try {
+      await api.owner.updateTicket(code, { status: "archived" });
+      onChanged();
+      const undoPatch = buildUndoPatch(before, { status: "archived" });
+      const restore = async (swapOutCode?: string) => {
+        await api.owner.updateTicket(
+          code,
+          swapOutCode ? { ...undoPatch, swap_out_code: swapOutCode } : undoPatch
+        );
+        onChanged();
+        showToast(`${code} dikembalikan.`);
+      };
+      showToast(`${code} diarsipkan.`, {
+        label: "Batalkan",
+        onClick: () => {
+          restore().catch((err) => {
+            const focused = getFocusFullTickets(err);
+            if (focused) onFocusFull({ focused, incomingLabel: code, retry: restore });
+            else showToast(err instanceof ApiError ? err.message : "Gagal mengembalikan tiket.");
+          });
+        },
+      });
+    } catch (err) {
+      showToast(err instanceof ApiError ? err.message : "Gagal mengarsipkan tiket.");
+    }
+  }
+
   function copyTrackingLink() {
     if (!ticket) return;
     const url = `${window.location.origin}/t/${ticket.public_token}`;
@@ -183,9 +229,17 @@ export function TicketDetailModal({
                 </Badge>
               )}
             </div>
-            <h3 className="text-[20px] font-semibold tracking-[-0.02em] leading-snug">
-              {ticket.title}
-            </h3>
+            <InlineEdit
+              value={ticket.title}
+              ariaLabel="Judul tiket"
+              placeholder="Judul tiket"
+              maxLength={250}
+              onSave={(title) => {
+                if (title) void patchTicket({ title }, "Judul disimpan.");
+              }}
+              className="text-[20px] font-semibold tracking-[-0.02em] leading-snug"
+              inputClassName="text-[18px] font-semibold"
+            />
           </div>
         )
       }
@@ -281,15 +335,7 @@ export function TicketDetailModal({
                 }
               />
               {ticket.status !== "archived" && (
-                <Button
-                  type="button"
-                  variant="ghost"
-                  size="sm"
-                  onClick={() => {
-                    patchTicket({ status: "archived" }, `${ticket.ticket_code} diarsipkan.`);
-                    onClose();
-                  }}
-                >
+                <Button type="button" variant="ghost" size="sm" onClick={archiveWithUndo}>
                   <Archive size={14} aria-hidden="true" />
                   Arsipkan
                 </Button>
@@ -297,30 +343,102 @@ export function TicketDetailModal({
             </div>
           </div>
 
+          {/* Context: the first thing to read when coming back to this ticket */}
+          {ticket.status === "waiting_on_them" ? (
+            <div className="flex flex-col gap-2 px-4 py-3 rounded-xl bg-warning/40 border border-border">
+              <div className="flex items-center gap-1.5 text-[12px] font-semibold text-muted-foreground">
+                <Hourglass size={14} aria-hidden="true" />
+                <span>
+                  Nunggu Orang
+                  {ticket.waiting_since &&
+                    ` · sejak ${formatRelativeTime(ticket.waiting_since).toLowerCase()}`}
+                </span>
+                {isFollowUpDue(ticket) && <Badge variant="highlight">Saatnya follow-up</Badge>}
+              </div>
+              <InlineEdit
+                value={ticket.waiting_for}
+                ariaLabel="Nunggu apa"
+                placeholder="Nunggu apa, dari siapa? Klik untuk isi."
+                maxLength={160}
+                onSave={(waiting_for) => patchTicket({ waiting_for }, "Tersimpan.")}
+                className="text-[14px] font-medium"
+                inputClassName="text-[14px]"
+              />
+              <label className="flex flex-wrap items-center gap-2 text-[12px] text-muted-foreground">
+                Follow-up
+                <input
+                  type="date"
+                  aria-label="Tanggal follow-up"
+                  value={toDateInputValue(ticket.follow_up_at)}
+                  onChange={(e) =>
+                    patchTicket(
+                      // Plain date: the server turns it into 08:30 WIB of that day.
+                      { follow_up_at: e.target.value || null },
+                      e.target.value ? "Follow-up diatur." : "Follow-up dihapus."
+                    )
+                  }
+                  className="px-3 py-1 rounded-full bg-card text-foreground font-mono text-[12px] border border-border focus:outline-none focus:ring-2 focus:ring-ring"
+                />
+                <span>jam 08:30 WIB</span>
+              </label>
+            </div>
+          ) : (
+            <div className="flex flex-col gap-1 px-4 py-3 rounded-xl bg-soft/40 border border-border">
+              <span className="flex items-center gap-1.5 text-[12px] font-semibold text-muted-foreground">
+                <ArrowRight size={14} aria-hidden="true" />
+                Langkah berikutnya
+              </span>
+              <InlineEdit
+                value={ticket.next_action}
+                ariaLabel="Langkah berikutnya"
+                placeholder="Apa satu langkah kecil berikutnya? Klik untuk isi."
+                maxLength={160}
+                onSave={(next_action) => patchTicket({ next_action }, "Langkah berikutnya disimpan.")}
+                className="text-[14px] font-medium"
+                inputClassName="text-[14px]"
+              />
+            </div>
+          )}
+
           {/* Requester & Tracking Link */}
           <div className="flex flex-wrap items-center justify-between gap-2 px-4 py-2.5 rounded-xl bg-surface border border-border">
-            <div className="flex items-center gap-2 text-[13px] flex-wrap">
+            <div className="flex items-center gap-2 text-[13px] flex-wrap min-w-0">
               <User size={16} className="text-muted-foreground shrink-0" aria-hidden="true" />
-              <span className="font-medium">
-                {ticket.requester_name || "Internal / Manual"}
-              </span>
-              {ticket.requester_contact && (
-                <>
-                  <span className="text-muted-foreground">·</span>
-                  {contactLink.kind !== "none" ? (
-                    <a
-                      href={contactLink.href}
-                      target="_blank"
-                      rel="noreferrer"
-                      className="inline-flex items-center gap-1 text-primary hover:underline font-mono text-[12px]"
-                    >
-                      {ticket.requester_contact}
-                      <ExternalLink size={12} aria-hidden="true" />
-                    </a>
-                  ) : (
-                    <span className="text-muted-foreground">{ticket.requester_contact}</span>
-                  )}
-                </>
+              <div className="min-w-[120px]">
+                <InlineEdit
+                  value={ticket.requester_name}
+                  ariaLabel="Nama pengirim"
+                  placeholder="Internal / Manual"
+                  maxLength={120}
+                  onSave={(requester_name) => patchTicket({ requester_name }, "Pengirim disimpan.")}
+                  className="font-medium"
+                  inputClassName="text-[13px] py-1"
+                />
+              </div>
+              <span className="text-muted-foreground">·</span>
+              <div className="min-w-[140px]">
+                <InlineEdit
+                  value={ticket.requester_contact}
+                  ariaLabel="Kontak pengirim"
+                  placeholder="Tambah WA / email"
+                  maxLength={160}
+                  onSave={(requester_contact) =>
+                    patchTicket({ requester_contact }, "Kontak disimpan.")
+                  }
+                  className="font-mono text-[12px]"
+                  inputClassName="text-[12px] py-1 font-mono"
+                />
+              </div>
+              {contactLink.kind !== "none" && (
+                <a
+                  href={contactLink.href}
+                  target="_blank"
+                  rel="noreferrer"
+                  className="inline-flex items-center gap-1 text-primary hover:underline text-[12px] font-semibold"
+                >
+                  {contactLink.kind === "wa" ? "Buka WA" : "Kirim email"}
+                  <ExternalLink size={12} aria-hidden="true" />
+                </a>
               )}
             </div>
 
@@ -335,9 +453,16 @@ export function TicketDetailModal({
             <span className="font-mono text-[12px] text-muted-foreground uppercase">
               Deskripsi Mentah
             </span>
-            <p className="text-[14px] text-foreground whitespace-pre-wrap leading-relaxed">
-              {ticket.description || ticket.title}
-            </p>
+            <InlineEdit
+              value={ticket.description}
+              ariaLabel="Deskripsi"
+              placeholder="Belum ada deskripsi. Klik untuk tempel chat atau catatan."
+              multiline
+              maxLength={8000}
+              onSave={(description) => patchTicket({ description }, "Deskripsi disimpan.")}
+              className="text-[14px] leading-relaxed"
+              inputClassName="text-[13px]"
+            />
           </div>
 
           {/* Dual Note Zones */}
@@ -437,21 +562,35 @@ export function TicketDetailModal({
               </div>
             </div>
 
-            <div className="flex gap-2">
-              <input
-                type="text"
-                required
-                value={noteText}
-                onChange={(e) => setNoteText(e.target.value)}
-                placeholder={
-                  noteVis === "internal"
-                    ? "Tulis catatan internal (aman dari klien)..."
-                    : "Tulis update publik (terlihat di halaman /t/:token)..."
+            <textarea
+              required
+              rows={3}
+              value={noteText}
+              onChange={(e) => setNoteText(e.target.value)}
+              onKeyDown={(e) => {
+                if (e.key === "Enter" && (e.ctrlKey || e.metaKey)) {
+                  e.preventDefault();
+                  e.currentTarget.form?.requestSubmit();
                 }
-                className="flex-1 px-4 py-2 rounded-full bg-surface border border-input text-foreground text-[13px] focus:outline-none focus:ring-2 focus:ring-ring"
-              />
+              }}
+              placeholder={
+                noteVis === "internal"
+                  ? "Tulis catatan internal (aman dari klien). Bisa tempel chat WA..."
+                  : "Tulis update publik (terlihat di halaman /t/:token)..."
+              }
+              className={cn(
+                "w-full px-4 py-2.5 rounded-xl bg-surface border text-foreground text-[13px] focus:outline-none focus:ring-2 focus:ring-ring resize-y",
+                noteVis === "public" ? "border-soft-foreground/40" : "border-input"
+              )}
+            />
+            <div className="flex items-center justify-between gap-2">
+              <span className="text-[11px] text-muted-foreground">Ctrl+Enter untuk simpan</span>
               <Button type="submit" variant="primary" disabled={savingNote}>
-                {savingNote ? "..." : "Simpan"}
+                {savingNote
+                  ? "..."
+                  : noteVis === "public"
+                    ? "Kirim Update Publik"
+                    : "Simpan Catatan"}
               </Button>
             </div>
           </form>

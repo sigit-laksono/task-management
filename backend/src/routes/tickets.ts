@@ -1,6 +1,6 @@
 import type { FastifyInstance, FastifyReply } from "fastify";
 import { z } from "zod";
-import { InvalidDateError, normalizeDueDate } from "../lib/dates.js";
+import { InvalidDateError, normalizeDueDate, normalizeMorningDate } from "../lib/dates.js";
 import { TicketRuleError } from "../services/ticketRules.js";
 import { requireAdmin } from "./auth.js";
 import {
@@ -67,6 +67,7 @@ const createManualSchema = z.object({
   requester_contact: z.string().trim().max(160).optional().default(""),
   due_at: z.string().datetime({ offset: true }).or(z.string().regex(/^\d{4}-\d{2}-\d{2}$/)).nullable().optional(),
   metadata: z.record(z.unknown()).optional(),
+  next_action: z.string().trim().max(160).optional(),
   swap_out_code: z.string().trim().min(1).max(32).optional(),
 });
 
@@ -82,6 +83,11 @@ const updateTicketSchema = z.object({
   due_at: z.string().nullable().optional(),
   snoozed_until: z.string().nullable().optional(),
   metadata: z.record(z.unknown()).optional(),
+  requester_name: z.string().trim().max(120).optional(),
+  requester_contact: z.string().trim().max(160).optional(),
+  next_action: z.string().trim().max(160).optional(),
+  waiting_for: z.string().trim().max(160).optional(),
+  follow_up_at: z.string().nullable().optional(),
   swap_out_code: z.string().trim().min(1).max(32).optional(),
 });
 
@@ -181,6 +187,8 @@ export async function registerTicketRoutes(app: FastifyInstance): Promise<void> 
           updated = await updateTicket(request.params.code, {
             ...parsed.data,
             due_at: normalizeDueDate(parsed.data.due_at),
+            snoozed_until: normalizeMorningDate(parsed.data.snoozed_until),
+            follow_up_at: normalizeMorningDate(parsed.data.follow_up_at),
           });
         } catch (err) {
           return sendRuleError(reply, err);

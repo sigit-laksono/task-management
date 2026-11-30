@@ -1,5 +1,7 @@
 import {
+  ArrowRight,
   CheckCircle2,
+  Hourglass,
   LayoutDashboard,
   Link2,
   ListTodo,
@@ -17,15 +19,18 @@ import { FocusSwapDialog, type FocusSwapRequest } from "@/components/FocusSwapDi
 import { QuickCaptureModal } from "@/components/QuickCaptureModal";
 import { SnoozeMenu } from "@/components/SnoozeMenu";
 import { TicketDetailModal } from "@/components/TicketDetailModal";
+import { WaitingDialog } from "@/components/WaitingDialog";
 import { useToast } from "@/components/Toast";
 import { Alert, Badge, BrandMark, Button } from "@/components/ui";
 import {
   api,
   ApiError,
+  buildUndoPatch,
   getFocusFullTickets,
   type CatchupBrief,
   type Ticket,
   type TicketBucket,
+  type TicketPatch,
 } from "@/lib/api";
 import { STATUS_LABEL, isAntre } from "@/lib/status";
 import { useTheme } from "@/lib/theme";
@@ -35,6 +40,7 @@ import {
   formatRelativeTime,
   formatSourceLabel,
   getStaleDays,
+  isFollowUpDue,
   isTicketStale,
 } from "@/lib/utils";
 
@@ -45,6 +51,34 @@ const DONE_TAB_DAYS = 14;
 const DEFAULT_FOCUS_LIMIT = 3;
 const AUTO_REFRESH_MS = 60_000;
 const DUE_SOON_MS = 48 * 60 * 60 * 1000;
+
+/** "→ next step" under a ticket title: the first thing to read when coming back to it. */
+function NextActionLine({ ticket }: { ticket: Ticket }) {
+  if (!ticket.next_action) return null;
+  return (
+    <p className="flex items-start gap-1.5 text-[13px] text-foreground">
+      <ArrowRight size={14} className="shrink-0 mt-0.5 text-primary" aria-hidden="true" />
+      <span className="leading-snug">{ticket.next_action}</span>
+    </p>
+  );
+}
+
+/** Nunggu Orang: what, since when, and when to chase. */
+function WaitingLine({ ticket }: { ticket: Ticket }) {
+  const since = ticket.waiting_since ? formatRelativeTime(ticket.waiting_since).toLowerCase() : null;
+  return (
+    <p className="flex items-start gap-1.5 text-[13px] text-foreground">
+      <Hourglass size={14} className="shrink-0 mt-0.5 text-warning-foreground" aria-hidden="true" />
+      <span className="leading-snug">
+        {ticket.waiting_for ? `Nunggu: ${ticket.waiting_for}` : "Nunggu balasan"}
+        <span className="text-muted-foreground">
+          {since && ` · sejak ${since}`}
+          {ticket.follow_up_at && ` · follow-up ${formatDateTimeId(ticket.follow_up_at)}`}
+        </span>
+      </span>
+    </p>
+  );
+}
 
 export function DashboardPage() {
   const navigate = useNavigate();
@@ -66,6 +100,7 @@ export function DashboardPage() {
   const [quickCaptureOpen, setQuickCaptureOpen] = useState(false);
   const [detailCode, setDetailCode] = useState<string | null>(null);
   const [swapRequest, setSwapRequest] = useState<FocusSwapRequest | null>(null);
+  const [waitingTicket, setWaitingTicket] = useState<Ticket | null>(null);
 
   const searchInputRef = useRef<HTMLInputElement>(null);
   const triageRef = useRef<HTMLElement>(null);
@@ -219,17 +254,33 @@ export function DashboardPage() {
     };
   }, [searchQuery, activeBucket, dataVersion, showToast]);
 
+  /**
+   * One-click actions from cards and rows. The toast offers "Batalkan" which restores the previous state.
+   * No undo after a focus swap, because that changed two tickets.
+   */
   async function quickPatch(
-    code: string,
-    patch: Parameters<typeof api.owner.updateTicket>[1],
-    toastMsg: string
-  ) {
+    ticket: Ticket,
+    patch: TicketPatch,
+    toastMsg: string,
+    allowUndo = true
+  ): Promise<void> {
+    const code = ticket.ticket_code;
     const run = async (swapOutCode?: string) => {
       await api.owner.updateTicket(
         code,
         swapOutCode ? { ...patch, swap_out_code: swapOutCode } : patch
       );
-      showToast(swapOutCode ? `${toastMsg} ${swapOutCode} kembali ke Antre.` : toastMsg);
+      if (swapOutCode) {
+        showToast(`${toastMsg} ${swapOutCode} kembali ke Antre.`);
+      } else if (allowUndo) {
+        const undo = buildUndoPatch(ticket, patch);
+        showToast(toastMsg, {
+          label: "Batalkan",
+          onClick: () => void quickPatch(ticket, undo, `${code} dikembalikan.`, false),
+        });
+      } else {
+        showToast(toastMsg);
+      }
       await refreshData();
     };
     try {
@@ -309,6 +360,7 @@ export function DashboardPage() {
     return {
       newCount: filteredActive.filter((t) => t.status === "inbox").length,
       staleCount: filteredActive.filter((t) => isTicketStale(t)).length,
+      followUpCount: filteredActive.filter((t) => isFollowUpDue(t)).length,
       dueSoonCount: filteredActive.filter(
         (t) => t.due_at !== null && new Date(t.due_at).getTime() <= soon
       ).length,
@@ -333,7 +385,11 @@ export function DashboardPage() {
     ? `Terakhir cek ${formatRelativeTime(catchup.last_owner_seen_at).toLowerCase()}`
     : "Sesi aktif pertama";
 
-  const hasAlerts = radar.newCount > 0 || radar.staleCount > 0 || radar.dueSoonCount > 0;
+  const hasAlerts =
+    radar.newCount > 0 ||
+    radar.staleCount > 0 ||
+    radar.dueSoonCount > 0 ||
+    radar.followUpCount > 0;
 
   return (
     <div className="min-h-screen flex flex-col md:flex-row bg-background text-foreground pb-24 md:pb-0">
@@ -674,7 +730,27 @@ export function DashboardPage() {
                   <span className="font-mono font-semibold tabular-nums">
                     {radar.dueSoonCount}
                   </span>{" "}
-                  deadline dekat.
+                  deadline dekat
+                  {radar.followUpCount > 0 && (
+                    <>
+                      {" · "}
+                      <button
+                        type="button"
+                        onClick={() => {
+                          setSearchQuery("");
+                          setActiveTab("waiting_on_them");
+                          triageRef.current?.scrollIntoView({ behavior: "smooth", block: "start" });
+                        }}
+                        className="underline underline-offset-2 cursor-pointer"
+                      >
+                        <span className="font-mono font-semibold tabular-nums">
+                          {radar.followUpCount}
+                        </span>{" "}
+                        perlu follow-up
+                      </button>
+                    </>
+                  )}
+                  .
                 </p>
               </div>
               <Button
@@ -742,6 +818,7 @@ export function DashboardPage() {
                         <h3 className="text-[15px] font-semibold leading-snug tracking-[-0.01em]">
                           {t.title}
                         </h3>
+                        <NextActionLine ticket={t} />
                       </header>
 
                       <div className="flex flex-wrap items-center gap-1.5 text-[12px] text-muted-foreground">
@@ -768,7 +845,7 @@ export function DashboardPage() {
                           size="sm"
                           onClick={() =>
                             quickPatch(
-                              t.ticket_code,
+                              t,
                               { status: "done" },
                               `${t.ticket_code} selesai!`
                             )
@@ -780,13 +857,7 @@ export function DashboardPage() {
                           type="button"
                           variant="secondary"
                           size="sm"
-                          onClick={() =>
-                            quickPatch(
-                              t.ticket_code,
-                              { status: "waiting_on_them" },
-                              `${t.ticket_code} pindah ke Nunggu Orang.`
-                            )
-                          }
+                          onClick={() => setWaitingTicket(t)}
                         >
                           Nunggu
                         </Button>
@@ -797,7 +868,7 @@ export function DashboardPage() {
                           title="Kembalikan ke Antre"
                           onClick={() =>
                             quickPatch(
-                              t.ticket_code,
+                              t,
                               { status: "queued" },
                               `${t.ticket_code} kembali ke Antre.`
                             )
@@ -968,6 +1039,14 @@ export function DashboardPage() {
                               <Badge variant="warning">
                                 Snoozed s/d {formatDateTimeId(t.snoozed_until)}
                               </Badge>
+                            ) : isFollowUpDue(t) ? (
+                              <Badge variant="highlight">
+                                <span
+                                  className="w-1.5 h-1.5 rounded-full bg-current"
+                                  aria-hidden="true"
+                                />
+                                Saatnya follow-up
+                              </Badge>
                             ) : isOverdue && !isClosed ? (
                               <Badge variant="destructive">Overdue</Badge>
                             ) : stale ? (
@@ -989,6 +1068,11 @@ export function DashboardPage() {
                           </div>
 
                           <h3 className="text-[15px] font-semibold leading-snug">{t.title}</h3>
+                          {t.status === "waiting_on_them" ? (
+                            <WaitingLine ticket={t} />
+                          ) : (
+                            <NextActionLine ticket={t} />
+                          )}
                           <p className="text-[13px] text-muted-foreground">
                             {t.requester_name || "Diri Sendiri"}
                           </p>
@@ -1005,7 +1089,7 @@ export function DashboardPage() {
                               size="sm"
                               onClick={() =>
                                 quickPatch(
-                                  t.ticket_code,
+                                  t,
                                   { status: "in_progress", snoozed_until: null },
                                   `${t.ticket_code} masuk Fokus Hari Ini.`
                                 )
@@ -1019,13 +1103,7 @@ export function DashboardPage() {
                               type="button"
                               variant="secondary"
                               size="sm"
-                              onClick={() =>
-                                quickPatch(
-                                  t.ticket_code,
-                                  { status: "waiting_on_them" },
-                                  `${t.ticket_code} pindah ke Nunggu Orang.`
-                                )
-                              }
+                              onClick={() => setWaitingTicket(t)}
                             >
                               Nunggu
                             </Button>
@@ -1037,7 +1115,7 @@ export function DashboardPage() {
                               size="sm"
                               onClick={() =>
                                 quickPatch(
-                                  t.ticket_code,
+                                  t,
                                   { status: "queued" },
                                   isClosed
                                     ? `${t.ticket_code} dibuka lagi di Antre.`
@@ -1057,7 +1135,7 @@ export function DashboardPage() {
                               isSnoozed={isSnoozed}
                               onSnooze={(snoozedUntil) =>
                                 quickPatch(
-                                  t.ticket_code,
+                                  t,
                                   { snoozed_until: snoozedUntil },
                                   snoozedUntil
                                     ? `${t.ticket_code} di-snooze.`
@@ -1119,6 +1197,18 @@ export function DashboardPage() {
       />
 
       <FocusSwapDialog request={swapRequest} onClose={() => setSwapRequest(null)} />
+
+      <WaitingDialog
+        ticket={waitingTicket}
+        onClose={() => setWaitingTicket(null)}
+        onConfirm={(t, result) =>
+          quickPatch(
+            t,
+            { status: "waiting_on_them", ...result },
+            `${t.ticket_code} pindah ke Nunggu Orang.`
+          )
+        }
+      />
     </div>
   );
 }
