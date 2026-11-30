@@ -1,7 +1,15 @@
 import { useState, type FormEvent } from "react";
+import type { FocusSwapRequest } from "@/components/FocusSwapDialog";
 import { useToast } from "@/components/Toast";
 import { Button, Modal, PillSwitch } from "@/components/ui";
-import { api, ApiError, type Ticket, type TicketBucket, type TicketPriority } from "@/lib/api";
+import {
+  api,
+  ApiError,
+  getFocusFullTickets,
+  type Ticket,
+  type TicketBucket,
+  type TicketPriority,
+} from "@/lib/api";
 import { cn } from "@/lib/utils";
 
 export function QuickCaptureModal({
@@ -9,11 +17,13 @@ export function QuickCaptureModal({
   onOpenChange,
   defaultBucket = "kantor",
   onCreated,
+  onFocusFull,
 }: {
   open: boolean;
   onOpenChange: (open: boolean) => void;
   defaultBucket?: TicketBucket;
   onCreated: (ticket: Ticket) => void;
+  onFocusFull: (request: FocusSwapRequest) => void;
 }) {
   const { showToast } = useToast();
   const [title, setTitle] = useState("");
@@ -24,33 +34,43 @@ export function QuickCaptureModal({
   const [isFocused, setIsFocused] = useState(false);
   const [submitting, setSubmitting] = useState(false);
 
+  async function create(swapOutCode?: string) {
+    const res = await api.owner.createTicket({
+      title: title.trim(),
+      description: raw.trim(),
+      requester_name: requester.trim(),
+      bucket,
+      priority,
+      is_focused: isFocused,
+      ...(swapOutCode ? { swap_out_code: swapOutCode } : {}),
+    });
+    setTitle("");
+    setRaw("");
+    setRequester("");
+    setPriority("normal");
+    setIsFocused(false);
+    onOpenChange(false);
+    onCreated(res.ticket);
+    showToast(
+      isFocused
+        ? `${res.ticket.ticket_code} masuk Fokus Hari Ini!${swapOutCode ? ` ${swapOutCode} kembali ke Antre.` : ""}`
+        : `${res.ticket.ticket_code} masuk ke Antre!`
+    );
+  }
+
   async function handleSubmit(e: FormEvent) {
     e.preventDefault();
     if (!title.trim()) return;
     setSubmitting(true);
     try {
-      const res = await api.owner.createTicket({
-        title: title.trim(),
-        description: raw.trim(),
-        requester_name: requester.trim(),
-        bucket,
-        priority,
-        is_focused: isFocused,
-      });
-      setTitle("");
-      setRaw("");
-      setRequester("");
-      setPriority("normal");
-      setIsFocused(false);
-      onOpenChange(false);
-      onCreated(res.ticket);
-      showToast(
-        isFocused
-          ? `${res.ticket.ticket_code} masuk Fokus Hari Ini!`
-          : `${res.ticket.ticket_code} masuk ke Inbox!`
-      );
+      await create();
     } catch (err) {
-      showToast(err instanceof ApiError ? err.message : "Gagal menyimpan tiket.");
+      const focused = getFocusFullTickets(err);
+      if (focused) {
+        onFocusFull({ focused, incomingLabel: "tiket baru ini", retry: create });
+      } else {
+        showToast(err instanceof ApiError ? err.message : "Gagal menyimpan tiket.");
+      }
     } finally {
       setSubmitting(false);
     }
@@ -169,7 +189,7 @@ export function QuickCaptureModal({
             id="qc-focus-switch"
             checked={isFocused}
             onCheckedChange={setIsFocused}
-            label="Fokus Hari Ini"
+            label="Langsung kerjakan (Fokus)"
           />
         </div>
 

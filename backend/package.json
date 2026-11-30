@@ -8,6 +8,7 @@
     "build": "tsc -p tsconfig.json && node -e \"require('fs').cpSync('src/db/migrations', 'dist/db/migrations', { recursive: true })\"",
     "start": "node dist/index.js",
     "typecheck": "tsc -p tsconfig.json --noEmit",
+    "test": "tsx --test src/**/*.test.ts",
     "db:migrate": "tsx src/db/verify.ts"
   },
   "dependencies": {

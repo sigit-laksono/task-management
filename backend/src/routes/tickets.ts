@@ -1,5 +1,6 @@
-import type { FastifyInstance } from "fastify";
+import type { FastifyInstance, FastifyReply } from "fastify";
 import { z } from "zod";
+import { TicketRuleError } from "../services/ticketRules.js";
 import { requireAdmin } from "./auth.js";
 import {
   addNote,
@@ -12,11 +13,36 @@ import {
   updateTicket,
 } from "../services/ticketService.js";
 
+const statusEnum = z.enum([
+  "inbox",
+  "queued",
+  "in_progress",
+  "waiting_on_them",
+  "done",
+  "archived",
+]);
+
+function sendRuleError(reply: FastifyReply, err: unknown) {
+  if (err instanceof TicketRuleError) {
+    return reply.code(err.httpStatus).send({ error: err.message, code: err.code, ...err.details });
+  }
+  throw err;
+}
+
 const listQuerySchema = z.object({
   bucket: z.enum(["kantor", "personal"]).optional(),
-  status: z
-    .enum(["inbox", "queued", "in_progress", "waiting_on_them", "done", "archived"])
+  status: statusEnum.optional(),
+  // Comma separated, e.g. statuses=inbox,queued
+  statuses: z
+    .string()
+    .transform((v) => v.split(",").map((s) => s.trim()).filter(Boolean))
+    .pipe(z.array(statusEnum))
     .optional(),
+  include_archived: z
+    .enum(["true", "false"])
+    .transform((v) => v === "true")
+    .optional(),
+  done_within_days: z.coerce.number().int().min(1).max(365).optional(),
   priority: z.enum(["low", "normal", "high", "urgent"]).optional(),
   is_focused: z
     .enum(["true", "false"])
@@ -37,6 +63,7 @@ const createManualSchema = z.object({
   requester_contact: z.string().trim().max(160).optional().default(""),
   due_at: z.string().datetime({ offset: true }).or(z.string().regex(/^\d{4}-\d{2}-\d{2}$/)).nullable().optional(),
   metadata: z.record(z.unknown()).optional(),
+  swap_out_code: z.string().trim().min(1).max(32).optional(),
 });
 
 const updateTicketSchema = z.object({
@@ -51,6 +78,7 @@ const updateTicketSchema = z.object({
   due_at: z.string().nullable().optional(),
   snoozed_until: z.string().nullable().optional(),
   metadata: z.record(z.unknown()).optional(),
+  swap_out_code: z.string().trim().min(1).max(32).optional(),
 });
 
 const addNoteSchema = z.object({
@@ -107,11 +135,16 @@ export async function registerTicketRoutes(app: FastifyInstance): Promise<void> 
           ? `${data.due_at}T17:00:00.000Z`
           : data.due_at ?? null;
 
-      const ticket = await createTicket({
-        ...data,
-        due_at: dueAt,
-        source: "manual",
-      });
+      let ticket;
+      try {
+        ticket = await createTicket({
+          ...data,
+          due_at: dueAt,
+          source: "manual",
+        });
+      } catch (err) {
+        return sendRuleError(reply, err);
+      }
 
       return reply.code(201).send({
         ticket,
@@ -148,7 +181,12 @@ export async function registerTicketRoutes(app: FastifyInstance): Promise<void> 
           patch.due_at = `${patch.due_at}T17:00:00.000Z`;
         }
 
-        const updated = await updateTicket(request.params.code, patch);
+        let updated;
+        try {
+          updated = await updateTicket(request.params.code, patch);
+        } catch (err) {
+          return sendRuleError(reply, err);
+        }
         if (!updated) {
           return reply.code(404).send({ error: "Tiket tidak ditemukan." });
         }

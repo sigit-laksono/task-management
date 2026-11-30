@@ -1,11 +1,14 @@
-import { Archive, ExternalLink, Link2, User } from "lucide-react";
+import { Archive, ArrowDownToLine, ExternalLink, Link2, Play, User } from "lucide-react";
 import { useEffect, useState, type FormEvent } from "react";
+import type { FocusSwapRequest } from "@/components/FocusSwapDialog";
 import { SnoozeMenu } from "@/components/SnoozeMenu";
 import { useToast } from "@/components/Toast";
-import { Badge, Button, Modal, PillSelect, PillSwitch } from "@/components/ui";
+import { Badge, Button, Modal, PillSelect } from "@/components/ui";
+import { STATUS_LABEL } from "@/lib/status";
 import {
   api,
   ApiError,
+  getFocusFullTickets,
   type NoteVisibility,
   type TicketBucket,
   type TicketPriority,
@@ -21,12 +24,11 @@ import {
 } from "@/lib/utils";
 
 const STATUS_OPTIONS: Array<{ value: TicketStatus; label: string }> = [
-  { value: "inbox", label: "Inbox" },
-  { value: "queued", label: "Antre" },
-  { value: "in_progress", label: "Dikerjakan" },
-  { value: "waiting_on_them", label: "Waiting on Them" },
-  { value: "done", label: "Selesai" },
-  { value: "archived", label: "Arsip" },
+  { value: "queued", label: STATUS_LABEL.queued },
+  { value: "in_progress", label: `${STATUS_LABEL.in_progress} (Fokus)` },
+  { value: "waiting_on_them", label: STATUS_LABEL.waiting_on_them },
+  { value: "done", label: STATUS_LABEL.done },
+  { value: "archived", label: STATUS_LABEL.archived },
 ];
 
 const BUCKET_OPTIONS: Array<{ value: TicketBucket; label: string }> = [
@@ -45,10 +47,12 @@ export function TicketDetailModal({
   ticketCode,
   onClose,
   onChanged,
+  onFocusFull,
 }: {
   ticketCode: string | null;
   onClose: () => void;
   onChanged: () => void;
+  onFocusFull: (request: FocusSwapRequest) => void;
 }) {
   const { showToast } = useToast();
   const [ticket, setTicket] = useState<TicketWithNotes | null>(null);
@@ -67,7 +71,19 @@ export function TicketDetailModal({
     setNoteText("");
     api.owner
       .getTicket(ticketCode)
-      .then((res) => setTicket(res.ticket))
+      .then((res) => {
+        setTicket(res.ticket);
+        // Opening a new ticket counts as having seen it: drop the "Baru" badge.
+        if (res.ticket.status === "inbox") {
+          api.owner
+            .updateTicket(res.ticket.ticket_code, { status: "queued" })
+            .then((upd) => {
+              setTicket((prev) => (prev ? { ...prev, ...upd.ticket } : null));
+              onChanged();
+            })
+            .catch(() => {});
+        }
+      })
       .catch((err) => {
         showToast(err instanceof ApiError ? err.message : "Gagal memuat tiket.");
         onClose();
@@ -80,13 +96,25 @@ export function TicketDetailModal({
     toastMsg: string
   ) {
     if (!ticket) return;
-    try {
-      const res = await api.owner.updateTicket(ticket.ticket_code, patch);
+    const code = ticket.ticket_code;
+    const run = async (swapOutCode?: string) => {
+      const res = await api.owner.updateTicket(
+        code,
+        swapOutCode ? { ...patch, swap_out_code: swapOutCode } : patch
+      );
       setTicket((prev) => (prev ? { ...prev, ...res.ticket } : null));
       onChanged();
-      showToast(toastMsg);
+      showToast(swapOutCode ? `${toastMsg} ${swapOutCode} kembali ke Antre.` : toastMsg);
+    };
+    try {
+      await run();
     } catch (err) {
-      showToast(err instanceof ApiError ? err.message : "Gagal memperbarui tiket.");
+      const focused = getFocusFullTickets(err);
+      if (focused) {
+        onFocusFull({ focused, incomingLabel: code, retry: run });
+      } else {
+        showToast(err instanceof ApiError ? err.message : "Gagal memperbarui tiket.");
+      }
     }
   }
 
@@ -174,9 +202,11 @@ export function TicketDetailModal({
           <div className="flex flex-wrap items-center gap-2">
             <PillSelect
               ariaLabel="Ubah status tiket"
-              value={ticket.status}
+              value={ticket.status === "inbox" ? "queued" : ticket.status}
               options={STATUS_OPTIONS}
-              onValueChange={(status) => patchTicket({ status }, `Status -> ${status}`)}
+              onValueChange={(status) =>
+                patchTicket({ status }, `Status: ${STATUS_LABEL[status]}.`)
+              }
             />
             <PillSelect
               ariaLabel="Ubah kategori"
@@ -207,20 +237,36 @@ export function TicketDetailModal({
           </div>
 
           <div className="flex flex-wrap items-center justify-between gap-3">
-            <PillSwitch
-              id="detail-focus-switch"
-              checked={ticket.is_focused}
-              onCheckedChange={(val) =>
-                patchTicket(
-                  {
-                    is_focused: val,
-                    ...(val && ticket.status === "inbox" ? { status: "in_progress" } : {}),
-                  },
-                  val ? "Dipin ke Fokus Hari Ini." : "Dilepas dari Fokus."
-                )
-              }
-              label="Fokus Hari Ini"
-            />
+            {ticket.status === "in_progress" ? (
+              <Button
+                type="button"
+                variant="secondary"
+                size="sm"
+                onClick={() =>
+                  patchTicket({ status: "queued" }, `${ticket.ticket_code} kembali ke Antre.`)
+                }
+              >
+                <ArrowDownToLine size={14} aria-hidden="true" />
+                Lepas dari Fokus
+              </Button>
+            ) : ticket.status !== "done" && ticket.status !== "archived" ? (
+              <Button
+                type="button"
+                variant="primary"
+                size="sm"
+                onClick={() =>
+                  patchTicket(
+                    { status: "in_progress" },
+                    `${ticket.ticket_code} masuk Fokus Hari Ini.`
+                  )
+                }
+              >
+                <Play size={14} aria-hidden="true" />
+                Kerjakan Sekarang
+              </Button>
+            ) : (
+              <span />
+            )}
 
             <div className="flex items-center gap-2">
               <SnoozeMenu

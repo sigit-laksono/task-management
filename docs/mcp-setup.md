@@ -42,5 +42,5 @@ mcp_servers:
 3. `search_tickets` — Cari di kode `REQ`, judul, deskripsi, pengirim, dan catatan.
 4. `get_ticket` — Detail lengkap 1 tiket beserta seluruh catatan internal & publik.
 5. `create_ticket` — Catat tiket baru (`source = 'mcp'`, otomatis mengembalikan `ticket_code` & link `/t/:token`).
-6. `update_ticket` — Ubah status, bucket, prioritas, deadline, snooze, atau pin ke Fokus Hari Ini (untuk membatalkan/menghapus, gunakan `status: 'archived'`).
+6. `update_ticket` — Ubah status, bucket, prioritas, deadline, snooze, atau pin ke Fokus Hari Ini (untuk membatalkan/menghapus, gunakan `status: 'archived'`). `status: 'in_progress'` sama dengan Fokus Hari Ini dan dibatasi maksimal 3 tiket. Jika penuh, tool mengembalikan error `FOCUS_FULL` beserta daftar tiket fokus; panggil ulang dengan `swap_out_ticket_code` setelah owner memilih tiket yang dikembalikan ke Antre.
 7. `add_note` — Tambah catatan (`visibility` default wajib `'internal'`, gunakan `'public'` hanya bila diminta tampil di `/t/:token`).

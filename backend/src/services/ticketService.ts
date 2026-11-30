@@ -1,6 +1,13 @@
 import crypto from "node:crypto";
+import type { PoolClient } from "pg";
 import { getEnv } from "../config/env.js";
 import { query, withTransaction } from "../db/pool.js";
+import {
+  FOCUS_LIMIT,
+  TicketRuleError,
+  resolveCreateStatus,
+  resolveStatusPatch,
+} from "./ticketRules.js";
 import type {
   NoteAuthorType,
   NoteVisibility,
@@ -27,15 +34,22 @@ export interface CreateTicketInput {
   source: TicketSource;
   due_at?: string | null;
   metadata?: Record<string, unknown>;
+  /** When Fokus is full, return this in_progress ticket to Antre to make room. */
+  swap_out_code?: string;
 }
 
 export interface ListTicketsFilter {
   bucket?: TicketBucket;
   status?: TicketStatus;
+  statuses?: TicketStatus[];
   priority?: TicketPriority;
   is_focused?: boolean;
   snoozed?: "exclude" | "include" | "only";
   q?: string;
+  /** Include archived tickets when no status filter is given (used by search). */
+  include_archived?: boolean;
+  /** Only return done tickets updated within this many days (other statuses unaffected). */
+  done_within_days?: number;
   limit?: number;
 }
 
@@ -49,6 +63,8 @@ export interface UpdateTicketInput {
   due_at?: string | null;
   snoozed_until?: string | null;
   metadata?: Record<string, unknown>;
+  /** When Fokus is full, return this in_progress ticket to Antre to make room. */
+  swap_out_code?: string;
 }
 
 export interface AddNoteInput {
@@ -66,38 +82,95 @@ export function buildTrackingUrl(publicToken: string): string {
   return `${base}/t/${publicToken}`;
 }
 
+/**
+ * Makes sure there is a free Fokus slot before a ticket enters in_progress.
+ * Serialized with an advisory lock so two parallel requests (web + MCP) cannot both take the last slot.
+ * Throws FOCUS_FULL (409) when full, unless `swapOutCode` names a focused ticket to send back to Antre.
+ */
+async function claimFocusSlot(
+  client: PoolClient,
+  enteringTicketId: string | null,
+  swapOutCode?: string
+): Promise<void> {
+  await client.query("SELECT pg_advisory_xact_lock(hashtext('ticket_focus_slots'))");
+
+  const res = await client.query<TicketRow>(
+    `SELECT * FROM tickets
+     WHERE status = 'in_progress' AND ($1::uuid IS NULL OR id <> $1::uuid)
+     ORDER BY last_touched_at DESC`,
+    [enteringTicketId]
+  );
+  const focused = res.rows;
+  if (focused.length < FOCUS_LIMIT) return;
+
+  if (swapOutCode) {
+    const target = focused.find(
+      (t) => t.ticket_code.toUpperCase() === swapOutCode.trim().toUpperCase()
+    );
+    if (!target) {
+      throw new TicketRuleError(
+        "INVALID_SWAP",
+        `${swapOutCode} tidak sedang ada di Fokus Hari Ini.`,
+        400,
+        { limit: FOCUS_LIMIT, focused }
+      );
+    }
+    if (focused.length - 1 < FOCUS_LIMIT) {
+      await client.query(
+        `UPDATE tickets
+         SET status = 'queued', is_focused = FALSE, last_touched_at = NOW(), updated_at = NOW()
+         WHERE id = $1`,
+        [target.id]
+      );
+      return;
+    }
+  }
+
+  throw new TicketRuleError(
+    "FOCUS_FULL",
+    `Fokus Hari Ini sudah penuh (${FOCUS_LIMIT}/${FOCUS_LIMIT}). Pilih satu tiket untuk dikembalikan ke Antre.`,
+    409,
+    { limit: FOCUS_LIMIT, focused }
+  );
+}
+
 export async function createTicket(input: CreateTicketInput): Promise<TicketRow> {
   const publicToken = crypto.randomBytes(24).toString("base64url");
   const bucket = input.bucket ?? "kantor";
-  const status = input.status ?? (input.is_focused ? "in_progress" : "inbox");
+  const { status, is_focused: isFocused } = resolveCreateStatus(input);
   const priority = input.priority ?? "normal";
-  const isFocused = Boolean(input.is_focused);
   const dueAt = input.due_at ? new Date(input.due_at) : null;
 
-  const res = await query<TicketRow>(
-    `INSERT INTO tickets (
-      title, description, bucket, status, priority, is_focused,
-      requester_name, requester_contact, source, public_token, due_at, metadata
-    )
-    VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12::jsonb)
-    RETURNING *`,
-    [
-      input.title.trim(),
-      (input.description ?? "").trim(),
-      bucket,
-      status,
-      priority,
-      isFocused,
-      (input.requester_name ?? "").trim(),
-      (input.requester_contact ?? "").trim(),
-      input.source,
-      publicToken,
-      dueAt,
-      JSON.stringify(input.metadata ?? {}),
-    ]
-  );
+  return withTransaction(async (client) => {
+    if (status === "in_progress") {
+      await claimFocusSlot(client, null, input.swap_out_code);
+    }
 
-  return res.rows[0]!;
+    const res = await client.query<TicketRow>(
+      `INSERT INTO tickets (
+        title, description, bucket, status, priority, is_focused,
+        requester_name, requester_contact, source, public_token, due_at, metadata
+      )
+      VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12::jsonb)
+      RETURNING *`,
+      [
+        input.title.trim(),
+        (input.description ?? "").trim(),
+        bucket,
+        status,
+        priority,
+        isFocused,
+        (input.requester_name ?? "").trim(),
+        (input.requester_contact ?? "").trim(),
+        input.source,
+        publicToken,
+        dueAt,
+        JSON.stringify(input.metadata ?? {}),
+      ]
+    );
+
+    return res.rows[0]!;
+  });
 }
 
 export async function listTickets(filter: ListTicketsFilter = {}): Promise<TicketRow[]> {
@@ -113,8 +186,18 @@ export async function listTickets(filter: ListTicketsFilter = {}): Promise<Ticke
   if (filter.status) {
     conditions.push(`t.status = $${idx++}`);
     params.push(filter.status);
-  } else {
+  } else if (filter.statuses && filter.statuses.length > 0) {
+    conditions.push(`t.status = ANY($${idx++}::ticket_status[])`);
+    params.push(filter.statuses);
+  } else if (!filter.include_archived) {
     conditions.push(`t.status <> 'archived'`);
+  }
+
+  if (filter.done_within_days !== undefined) {
+    conditions.push(
+      `(t.status <> 'done' OR t.updated_at >= NOW() - make_interval(days => $${idx++}))`
+    );
+    params.push(filter.done_within_days);
   }
 
   if (filter.priority) {
@@ -157,12 +240,11 @@ export async function listTickets(filter: ListTicketsFilter = {}): Promise<Ticke
 
   const whereClause = conditions.length > 0 ? `WHERE ${conditions.join(" AND ")}` : "";
 
-  const res = await query<TicketRow>(
-    `SELECT t.*
-     FROM tickets t
-     ${whereClause}
-     ORDER BY
-       t.is_focused DESC,
+  // The Selesai tab reads best as "most recently finished first".
+  const orderBy =
+    filter.status === "done"
+      ? "t.updated_at DESC"
+      : `t.is_focused DESC,
        CASE t.priority
          WHEN 'urgent' THEN 4
          WHEN 'high' THEN 3
@@ -170,7 +252,13 @@ export async function listTickets(filter: ListTicketsFilter = {}): Promise<Ticke
          ELSE 1
        END DESC,
        t.due_at ASC NULLS LAST,
-       t.created_at DESC
+       t.created_at DESC`;
+
+  const res = await query<TicketRow>(
+    `SELECT t.*
+     FROM tickets t
+     ${whereClause}
+     ORDER BY ${orderBy}
      LIMIT $${idx}`,
     params
   );
@@ -187,21 +275,27 @@ export async function searchTickets(
     q: queryText,
     bucket,
     snoozed: "include",
+    include_archived: true,
     limit,
   });
 }
 
-async function resolveTicketRow(codeOrId: string): Promise<TicketRow | null> {
+async function resolveTicketRow(
+  codeOrId: string,
+  client?: PoolClient,
+  forUpdate = false
+): Promise<TicketRow | null> {
   const trimmed = codeOrId.trim();
   if (!trimmed) return null;
 
   const isUuid = UUID_REGEX.test(trimmed);
-  const res = await query<TicketRow>(
-    isUuid
-      ? "SELECT * FROM tickets WHERE id = $1 LIMIT 1"
-      : "SELECT * FROM tickets WHERE UPPER(ticket_code) = UPPER($1) LIMIT 1",
-    [trimmed]
-  );
+  const sql = isUuid
+    ? "SELECT * FROM tickets WHERE id = $1 LIMIT 1"
+    : "SELECT * FROM tickets WHERE UPPER(ticket_code) = UPPER($1) LIMIT 1";
+  const finalSql = forUpdate ? `${sql} FOR UPDATE` : sql;
+  const res = client
+    ? await client.query<TicketRow>(finalSql, [trimmed])
+    : await query<TicketRow>(finalSql, [trimmed]);
 
   return res.rows[0] ?? null;
 }
@@ -225,9 +319,40 @@ export async function updateTicket(
   codeOrId: string,
   patch: UpdateTicketInput
 ): Promise<TicketRow | null> {
-  const existing = await resolveTicketRow(codeOrId);
-  if (!existing) return null;
+  return withTransaction(async (client) => {
+    // Always take the focus lock first, then the row lock, so concurrent updates
+    // (dashboard + MCP agent) lock in the same order and cannot deadlock.
+    await client.query("SELECT pg_advisory_xact_lock(hashtext('ticket_focus_slots'))");
+    const existing = await resolveTicketRow(codeOrId, client, true);
+    if (!existing) return null;
 
+    const snoozeDate =
+      patch.snoozed_until === undefined
+        ? undefined
+        : patch.snoozed_until === null
+          ? null
+          : new Date(patch.snoozed_until);
+
+    const resolved = resolveStatusPatch(existing, {
+      status: patch.status,
+      is_focused: patch.is_focused,
+      snoozed_until: snoozeDate,
+    });
+
+    if (resolved.needsFocusSlot) {
+      await claimFocusSlot(client, existing.id, patch.swap_out_code);
+    }
+
+    return applyTicketUpdate(client, existing, patch, resolved);
+  });
+}
+
+async function applyTicketUpdate(
+  client: PoolClient,
+  existing: TicketRow,
+  patch: UpdateTicketInput,
+  resolved: ReturnType<typeof resolveStatusPatch>
+): Promise<TicketRow | null> {
   const sets: string[] = [];
   const params: unknown[] = [];
   let idx = 1;
@@ -244,48 +369,25 @@ export async function updateTicket(
     sets.push(`bucket = $${idx++}`);
     params.push(patch.bucket);
   }
-  if (patch.status !== undefined) {
-    sets.push(`status = $${idx++}`);
-    params.push(patch.status);
-  }
   if (patch.priority !== undefined) {
     sets.push(`priority = $${idx++}`);
     params.push(patch.priority);
   }
 
-  let effectiveFocused = patch.is_focused;
-  const snoozeDate =
-    patch.snoozed_until === undefined
-      ? undefined
-      : patch.snoozed_until === null
-        ? null
-        : new Date(patch.snoozed_until);
+  // Status and focus are always written together (DB constraint: is_focused = status = 'in_progress').
+  sets.push(`status = $${idx++}`);
+  params.push(resolved.status);
+  sets.push(`is_focused = $${idx++}`);
+  params.push(resolved.is_focused);
 
-  // Keep Fokus Hari Ini clean when a ticket is parked, waiting, done, or archived
-  if (
-    effectiveFocused === undefined &&
-    ((patch.status &&
-      (patch.status === "done" ||
-        patch.status === "archived" ||
-        patch.status === "waiting_on_them")) ||
-      (snoozeDate && snoozeDate.getTime() > Date.now()))
-  ) {
-    effectiveFocused = false;
-  }
-
-  if (effectiveFocused !== undefined) {
-    sets.push(`is_focused = $${idx++}`);
-    params.push(effectiveFocused);
+  if (resolved.snoozed_until !== undefined) {
+    sets.push(`snoozed_until = $${idx++}`);
+    params.push(resolved.snoozed_until);
   }
 
   if (patch.due_at !== undefined) {
     sets.push(`due_at = $${idx++}`);
     params.push(patch.due_at === null ? null : new Date(patch.due_at));
-  }
-
-  if (snoozeDate !== undefined) {
-    sets.push(`snoozed_until = $${idx++}`);
-    params.push(snoozeDate);
   }
 
   if (patch.metadata !== undefined) {
@@ -298,7 +400,7 @@ export async function updateTicket(
 
   params.push(existing.id);
 
-  const res = await query<TicketRow>(
+  const res = await client.query<TicketRow>(
     `UPDATE tickets SET ${sets.join(", ")} WHERE id = $${idx} RETURNING *`,
     params
   );
@@ -374,6 +476,7 @@ export interface CatchupBrief {
   waiting_tickets: TicketRow[];
   last_owner_seen_at: string | null;
   last_mcp_agent: { name: string; seen_at: string } | null;
+  focus_limit: number;
 }
 
 export async function getCatchupBrief(options?: {
@@ -436,11 +539,10 @@ export async function getCatchupBrief(options?: {
   const focusedRes = await query<TicketRow>(
     `SELECT *
      FROM tickets
-     WHERE is_focused = TRUE
-       AND status NOT IN ('done', 'archived')
-       AND (snoozed_until IS NULL OR snoozed_until <= NOW())
+     WHERE status = 'in_progress'
      ORDER BY due_at ASC NULLS LAST, updated_at DESC
-     LIMIT 5`
+     LIMIT $1`,
+    [FOCUS_LIMIT]
   );
 
   const waitingRes = await query<TicketRow>(
@@ -488,6 +590,7 @@ export async function getCatchupBrief(options?: {
       mcpState?.value?.name && mcpState?.value?.at
         ? { name: mcpState.value.name, seen_at: mcpState.value.at }
         : null,
+    focus_limit: FOCUS_LIMIT,
   };
 }
 

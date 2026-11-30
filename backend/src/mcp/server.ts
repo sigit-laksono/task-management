@@ -5,6 +5,7 @@ import { isInitializeRequest } from "@modelcontextprotocol/sdk/types.js";
 import type { FastifyInstance, FastifyReply, FastifyRequest } from "fastify";
 import { z } from "zod";
 import { verifyMcpBearerToken } from "../lib/auth.js";
+import { FOCUS_LIMIT, TicketRuleError } from "../services/ticketRules.js";
 import {
   addNote,
   buildTrackingUrl,
@@ -210,7 +211,12 @@ function createRadarMcpServer(getAgentName: () => string): McpServer {
     {
       title: "Update Ticket",
       description:
-        "Ubah status, bucket (kantor/personal), prioritas, deadline, snooze, atau pin Fokus Hari Ini. Otomatis memperbarui last_touched_at. Untuk membatalkan/menghapus tiket, ubah status menjadi 'archived' (tidak ada hard delete).",
+        `Ubah status, bucket (kantor/personal), prioritas, deadline, snooze, atau Fokus Hari Ini. Otomatis memperbarui last_touched_at.
+Model status yang dilihat owner: Antre (inbox/queued), Dikerjakan (in_progress = Fokus Hari Ini, maksimal ${FOCUS_LIMIT} tiket), Nunggu Orang (waiting_on_them), Selesai (done).
+- status 'in_progress' atau is_focused=true memasukkan tiket ke Fokus. is_focused=false mengembalikannya ke Antre (queued).
+- Jika Fokus penuh, tool mengembalikan error FOCUS_FULL beserta daftar tiket fokus. Tanyakan ke owner tiket mana yang dikembalikan ke Antre, lalu panggil ulang dengan swap_out_ticket_code. Jangan memilih sendiri.
+- Snooze pada tiket in_progress memindahkannya ke Antre.
+Untuk membatalkan/menghapus tiket, ubah status menjadi 'archived' (tidak ada hard delete).`,
       inputSchema: {
         ticket_code: z.string().optional().describe("Kode tiket, misalnya REQ-012."),
         id: z.string().optional().describe("UUID tiket jika tidak memakai ticket_code."),
@@ -223,9 +229,15 @@ function createRadarMcpServer(getAgentName: () => string): McpServer {
         snoozed_until: z.string().nullable().optional(),
         is_focused: z.boolean().optional(),
         metadata: z.record(z.unknown()).optional(),
+        swap_out_ticket_code: z
+          .string()
+          .optional()
+          .describe(
+            "Hanya dipakai saat Fokus penuh: kode tiket in_progress yang dikembalikan ke Antre untuk memberi slot. Harus berdasarkan pilihan owner."
+          ),
       },
     },
-    async ({ ticket_code, id, due_at, ...rest }) => {
+    async ({ ticket_code, id, due_at, swap_out_ticket_code, ...rest }) => {
       const key = ticket_code || id;
       if (!key) {
         return jsonToolResult({ error: "Provide ticket_code or id." }, true);
@@ -234,10 +246,28 @@ function createRadarMcpServer(getAgentName: () => string): McpServer {
       const normalizedDue =
         due_at && /^\d{4}-\d{2}-\d{2}$/.test(due_at) ? `${due_at}T17:00:00.000Z` : due_at;
 
-      const updated = await updateTicket(key, {
-        ...rest,
-        due_at: normalizedDue,
-      });
+      let updated;
+      try {
+        updated = await updateTicket(key, {
+          ...rest,
+          due_at: normalizedDue,
+          swap_out_code: swap_out_ticket_code,
+        });
+      } catch (err) {
+        if (err instanceof TicketRuleError) {
+          const focused = Array.isArray(err.details.focused)
+            ? (err.details.focused as Array<{ ticket_code: string; title: string }>).map((t) => ({
+                ticket_code: t.ticket_code,
+                title: t.title,
+              }))
+            : [];
+          return jsonToolResult(
+            { error: err.message, code: err.code, focus_limit: FOCUS_LIMIT, focused },
+            true
+          );
+        }
+        throw err;
+      }
 
       if (!updated) {
         return jsonToolResult({ error: `Ticket '${key}' not found.` }, true);

@@ -13,6 +13,7 @@ import {
 } from "lucide-react";
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { useNavigate } from "react-router-dom";
+import { FocusSwapDialog, type FocusSwapRequest } from "@/components/FocusSwapDialog";
 import { QuickCaptureModal } from "@/components/QuickCaptureModal";
 import { SnoozeMenu } from "@/components/SnoozeMenu";
 import { TicketDetailModal } from "@/components/TicketDetailModal";
@@ -21,10 +22,12 @@ import { Alert, Badge, BrandMark, Button } from "@/components/ui";
 import {
   api,
   ApiError,
+  getFocusFullTickets,
   type CatchupBrief,
   type Ticket,
   type TicketBucket,
 } from "@/lib/api";
+import { STATUS_LABEL, isAntre } from "@/lib/status";
 import { useTheme } from "@/lib/theme";
 import {
   cn,
@@ -36,7 +39,10 @@ import {
 } from "@/lib/utils";
 
 type BucketFilter = "all" | TicketBucket;
-type TriageTab = "inbox" | "queued" | "waiting_on_them" | "done" | "snoozed";
+type TriageTab = "antre" | "waiting_on_them" | "done" | "snoozed";
+
+const DONE_TAB_DAYS = 14;
+const DEFAULT_FOCUS_LIMIT = 3;
 
 export function DashboardPage() {
   const navigate = useNavigate();
@@ -46,30 +52,49 @@ export function DashboardPage() {
   const [checkingAuth, setCheckingAuth] = useState(true);
   const [catchup, setCatchup] = useState<CatchupBrief | null>(null);
   const [tickets, setTickets] = useState<Ticket[]>([]);
+  const [doneTickets, setDoneTickets] = useState<Ticket[]>([]);
   const [snoozedTickets, setSnoozedTickets] = useState<Ticket[]>([]);
+  const [searchResults, setSearchResults] = useState<Ticket[] | null>(null);
   const [loading, setLoading] = useState(true);
+  const [dataVersion, setDataVersion] = useState(0);
 
   const [activeBucket, setActiveBucket] = useState<BucketFilter>("all");
-  const [activeTab, setActiveTab] = useState<TriageTab>("inbox");
+  const [activeTab, setActiveTab] = useState<TriageTab>("antre");
   const [searchQuery, setSearchQuery] = useState("");
   const [quickCaptureOpen, setQuickCaptureOpen] = useState(false);
   const [detailCode, setDetailCode] = useState<string | null>(null);
+  const [swapRequest, setSwapRequest] = useState<FocusSwapRequest | null>(null);
 
   const searchInputRef = useRef<HTMLInputElement>(null);
+  const triageRef = useRef<HTMLElement>(null);
   const firstFetchDoneRef = useRef(false);
+
+  const closeDetail = useCallback(() => setDetailCode(null), []);
 
   const refreshData = useCallback(async () => {
     const isFirst = !firstFetchDoneRef.current;
     firstFetchDoneRef.current = true;
     try {
-      const [brief, activeRes, snoozedRes] = await Promise.all([
+      const [brief, activeRes, doneRes, snoozedRes] = await Promise.all([
         api.owner.getCatchup(isFirst),
-        api.owner.listTickets({ snoozed: "exclude", limit: 200 }),
+        api.owner.listTickets({
+          statuses: ["inbox", "queued", "in_progress", "waiting_on_them"],
+          snoozed: "exclude",
+          limit: 200,
+        }),
+        api.owner.listTickets({
+          status: "done",
+          done_within_days: DONE_TAB_DAYS,
+          snoozed: "include",
+          limit: 50,
+        }),
         api.owner.listTickets({ snoozed: "only", limit: 100 }),
       ]);
       setCatchup(brief);
       setTickets(activeRes.tickets);
+      setDoneTickets(doneRes.tickets);
       setSnoozedTickets(snoozedRes.tickets);
+      setDataVersion((v) => v + 1);
     } catch (err) {
       if (err instanceof ApiError && err.status === 401) {
         navigate("/login", { replace: true });
@@ -117,67 +142,113 @@ export function DashboardPage() {
     showToast("Link Public Form (/submit) disalin!");
   }
 
+  // Server-side search (covers notes and archived tickets), debounced.
+  useEffect(() => {
+    const q = searchQuery.trim();
+    if (!q) {
+      setSearchResults(null);
+      return;
+    }
+    let cancelled = false;
+    const timer = window.setTimeout(() => {
+      api.owner
+        .listTickets({
+          q,
+          bucket: activeBucket === "all" ? undefined : activeBucket,
+          snoozed: "include",
+          include_archived: true,
+          limit: 50,
+        })
+        .then((res) => {
+          if (!cancelled) setSearchResults(res.tickets);
+        })
+        .catch((err) => {
+          if (!cancelled) showToast(err instanceof ApiError ? err.message : "Pencarian gagal.");
+        });
+    }, 250);
+    return () => {
+      cancelled = true;
+      window.clearTimeout(timer);
+    };
+  }, [searchQuery, activeBucket, dataVersion, showToast]);
+
   async function quickPatch(
     code: string,
     patch: Parameters<typeof api.owner.updateTicket>[1],
     toastMsg: string
   ) {
-    try {
-      await api.owner.updateTicket(code, patch);
-      showToast(toastMsg);
+    const run = async (swapOutCode?: string) => {
+      await api.owner.updateTicket(
+        code,
+        swapOutCode ? { ...patch, swap_out_code: swapOutCode } : patch
+      );
+      showToast(swapOutCode ? `${toastMsg} ${swapOutCode} kembali ke Antre.` : toastMsg);
       await refreshData();
+    };
+    try {
+      await run();
     } catch (err) {
-      showToast(err instanceof ApiError ? err.message : "Gagal memperbarui tiket.");
+      const focused = getFocusFullTickets(err);
+      if (focused) {
+        setSwapRequest({ focused, incomingLabel: code, retry: run });
+      } else {
+        showToast(err instanceof ApiError ? err.message : "Gagal memperbarui tiket.");
+      }
     }
   }
 
-  const filteredActive = useMemo(() => {
-    const q = searchQuery.trim().toLowerCase();
-    return tickets.filter((t) => {
-      const matchBucket = activeBucket === "all" || t.bucket === activeBucket;
-      const matchQuery =
-        !q ||
-        t.ticket_code.toLowerCase().includes(q) ||
-        t.title.toLowerCase().includes(q) ||
-        t.description.toLowerCase().includes(q) ||
-        t.requester_name.toLowerCase().includes(q);
-      return matchBucket && matchQuery;
-    });
-  }, [tickets, activeBucket, searchQuery]);
+  function goToAntre() {
+    setSearchQuery("");
+    setActiveTab("antre");
+    triageRef.current?.scrollIntoView({ behavior: "smooth", block: "start" });
+  }
 
-  const filteredSnoozed = useMemo(() => {
-    const q = searchQuery.trim().toLowerCase();
-    return snoozedTickets.filter((t) => {
-      const matchBucket = activeBucket === "all" || t.bucket === activeBucket;
-      const matchQuery =
-        !q ||
-        t.ticket_code.toLowerCase().includes(q) ||
-        t.title.toLowerCase().includes(q) ||
-        t.requester_name.toLowerCase().includes(q);
-      return matchBucket && matchQuery;
-    });
-  }, [snoozedTickets, activeBucket, searchQuery]);
+  const matchesBucket = useCallback(
+    (t: Ticket) => activeBucket === "all" || t.bucket === activeBucket,
+    [activeBucket]
+  );
 
-  const focusItems = useMemo(
-    () => filteredActive.filter((t) => t.is_focused && t.status !== "done").slice(0, 5),
+  const filteredActive = useMemo(() => tickets.filter(matchesBucket), [tickets, matchesBucket]);
+  const filteredDone = useMemo(() => doneTickets.filter(matchesBucket), [doneTickets, matchesBucket]);
+  const filteredSnoozed = useMemo(
+    () => snoozedTickets.filter(matchesBucket),
+    [snoozedTickets, matchesBucket]
+  );
+
+  const focusLimit = catchup?.focus_limit ?? DEFAULT_FOCUS_LIMIT;
+  // Fokus always shows every in-progress ticket, regardless of the bucket filter,
+  // so nothing being worked on can be hidden by a filter.
+  const focusItems = useMemo(() => tickets.filter((t) => t.status === "in_progress"), [tickets]);
+  const freeSlots = Math.max(0, focusLimit - focusItems.length);
+
+  const antreItems = useMemo(
+    () =>
+      filteredActive
+        .filter((t) => isAntre(t.status))
+        // New (inbox) tickets first, otherwise keep the server's priority order.
+        .sort((a, b) => Number(b.status === "inbox") - Number(a.status === "inbox")),
     [filteredActive]
   );
 
   const tabCounts = useMemo(
     () => ({
-      inbox: filteredActive.filter((t) => t.status === "inbox").length,
-      queued: filteredActive.filter((t) => t.status === "queued").length,
+      antre: antreItems.length,
       waiting_on_them: filteredActive.filter((t) => t.status === "waiting_on_them").length,
-      done: filteredActive.filter((t) => t.status === "done").length,
+      done: filteredDone.length,
       snoozed: filteredSnoozed.length,
     }),
-    [filteredActive, filteredSnoozed]
+    [antreItems, filteredActive, filteredDone, filteredSnoozed]
   );
 
   const triageItems = useMemo(() => {
     if (activeTab === "snoozed") return filteredSnoozed;
+    if (activeTab === "done") return filteredDone;
+    if (activeTab === "antre") return antreItems;
     return filteredActive.filter((t) => t.status === activeTab);
-  }, [activeTab, filteredActive, filteredSnoozed]);
+  }, [activeTab, antreItems, filteredActive, filteredDone, filteredSnoozed]);
+
+  const isSearching = searchResults !== null;
+  const listItems = isSearching ? searchResults : triageItems;
 
   if (checkingAuth) {
     return (
@@ -253,7 +324,9 @@ export function DashboardPage() {
               type="button"
               onClick={() => {
                 setActiveBucket("all");
-                setActiveTab("inbox");
+                setSearchQuery("");
+                setActiveTab("antre");
+                window.scrollTo({ top: 0, behavior: "smooth" });
               }}
               title="Radar Utama"
               aria-label="Radar Utama"
@@ -263,7 +336,7 @@ export function DashboardPage() {
             </button>
             <button
               type="button"
-              onClick={() => setActiveTab("inbox")}
+              onClick={goToAntre}
               title="Meja Triage"
               aria-label="Meja Triage"
               className="w-10 h-10 rounded-full text-rail-foreground/70 hover:text-rail-foreground hover:bg-white/10 flex items-center justify-center transition-colors cursor-pointer"
@@ -371,7 +444,7 @@ export function DashboardPage() {
                     : "text-muted-foreground hover:bg-accent hover:text-foreground"
                 )}
               >
-                <span>Waiting on Them</span>
+                <span>Nunggu Orang</span>
                 <span className="font-mono text-[12px] px-1.5 py-0.5 rounded-full bg-warning text-warning-foreground tabular-nums">
                   {catchup?.counts.waiting_on_them ?? tabCounts.waiting_on_them}
                 </span>
@@ -519,7 +592,7 @@ export function DashboardPage() {
                   <span className="font-mono font-semibold tabular-nums">
                     {catchup?.inbox_count ?? 0}
                   </span>{" "}
-                  Inbox baru menunggu triage ·{" "}
+                  tiket baru di Antre ·{" "}
                   <span className="font-mono font-semibold tabular-nums">
                     {catchup?.stale_count ?? 0}
                   </span>{" "}
@@ -534,10 +607,10 @@ export function DashboardPage() {
                 type="button"
                 variant="highlight"
                 size="sm"
-                onClick={() => setActiveTab("inbox")}
+                onClick={goToAntre}
                 className="self-start sm:self-center shrink-0"
               >
-                Triage Inbox
+                Lihat Antre
               </Button>
             </Alert>
           ) : (
@@ -545,7 +618,7 @@ export function DashboardPage() {
               <div className="flex items-center gap-3">
                 <CheckCircle2 size={19} className="shrink-0" />
                 <p className="text-[14px]">
-                  <strong>Radar Aman:</strong> Tidak ada Inbox menumpuk atau tiket yang mulai dingin.
+                  <strong>Radar Aman:</strong> Tidak ada tiket baru menumpuk atau tiket yang mulai dingin.
                 </p>
               </div>
             </Alert>
@@ -559,11 +632,11 @@ export function DashboardPage() {
                   Fokus Hari Ini
                 </h2>
                 <Badge variant="soft" className="font-mono">
-                  {focusItems.length} / 5 slot
+                  {focusItems.length} / {focusLimit} slot
                 </Badge>
               </div>
               <span className="text-[13px] text-muted-foreground hidden sm:inline">
-                Dibatasi maksimal 5 agar tidak decision paralysis
+                Maksimal {focusLimit} supaya kepala tetap jernih
               </span>
             </div>
 
@@ -622,7 +695,7 @@ export function DashboardPage() {
                           onClick={() =>
                             quickPatch(
                               t.ticket_code,
-                              { status: "done", is_focused: false },
+                              { status: "done" },
                               `${t.ticket_code} selesai!`
                             )
                           }
@@ -636,60 +709,102 @@ export function DashboardPage() {
                           onClick={() =>
                             quickPatch(
                               t.ticket_code,
-                              { status: "waiting_on_them", is_focused: false },
-                              `${t.ticket_code} dipindah ke Waiting.`
+                              { status: "waiting_on_them" },
+                              `${t.ticket_code} pindah ke Nunggu Orang.`
                             )
                           }
                         >
-                          Waiting
+                          Nunggu
+                        </Button>
+                        <Button
+                          type="button"
+                          variant="ghost"
+                          size="sm"
+                          title="Kembalikan ke Antre"
+                          onClick={() =>
+                            quickPatch(
+                              t.ticket_code,
+                              { status: "queued" },
+                              `${t.ticket_code} kembali ke Antre.`
+                            )
+                          }
+                        >
+                          Lepas
                         </Button>
                       </footer>
                     </article>
                   );
                 })}
 
-                {focusItems.length < 3 && (
+                {Array.from({ length: freeSlots }, (_, i) => (
                   <button
+                    key={`slot-${i}`}
                     type="button"
-                    onClick={() => setQuickCaptureOpen(true)}
+                    onClick={goToAntre}
                     className="min-h-[168px] rounded-2xl border-2 border-dashed border-border p-5 flex flex-col items-center justify-center gap-1 text-muted-foreground hover:border-primary hover:text-foreground transition-colors cursor-pointer"
                   >
                     <PlusCircle size={24} aria-hidden="true" />
-                    <span className="text-[13px] font-semibold">Tambah ke Fokus</span>
-                    <span className="text-[12px]">Slot kosong tersedia</span>
+                    <span className="text-[13px] font-semibold">Slot kosong</span>
+                    <span className="text-[12px]">Pilih dari Antre</span>
                   </button>
-                )}
+                ))}
               </div>
             )}
           </section>
 
           {/* MEJA TRIAGE */}
-          <section aria-labelledby="triage-heading" className="flex flex-col gap-4">
+          <section
+            ref={triageRef}
+            aria-labelledby="triage-heading"
+            className="flex flex-col gap-4 scroll-mt-20"
+          >
             <div className="flex items-center justify-between gap-2">
               <h2 id="triage-heading" className="text-[16px] font-semibold tracking-[-0.015em]">
-                Meja Triage
+                {isSearching ? `Hasil pencarian (${listItems.length})` : "Meja Triage"}
               </h2>
-              <span className="text-[13px] text-muted-foreground hidden sm:inline">
-                Klik baris untuk buka catatan internal &amp; publik
-              </span>
+              {isSearching ? (
+                <button
+                  type="button"
+                  onClick={() => setSearchQuery("")}
+                  className="text-[13px] font-semibold text-primary hover:underline cursor-pointer"
+                >
+                  Hapus pencarian
+                </button>
+              ) : (
+                <span className="text-[13px] text-muted-foreground hidden sm:inline">
+                  Klik baris untuk buka catatan internal &amp; publik
+                </span>
+              )}
             </div>
 
             <div className="flex flex-col gap-4">
+              {isSearching && (
+                <p className="text-[12px] text-muted-foreground -mt-2">
+                  Mencari di kode, judul, deskripsi, pengirim, dan catatan. Termasuk tiket selesai,
+                  snoozed, dan arsip.
+                </p>
+              )}
               <div
                 role="tablist"
                 aria-label="Status Tiket"
-                className="flex items-center gap-5 border-b border-border overflow-x-auto"
+                className={cn(
+                  "flex items-center gap-5 border-b border-border overflow-x-auto",
+                  isSearching && "hidden"
+                )}
               >
                 {(
                   [
-                    { key: "inbox" as const, label: "Inbox", badge: "highlight-soft" as const },
-                    { key: "queued" as const, label: "Antre", badge: "secondary" as const },
+                    { key: "antre" as const, label: "Antre", badge: "secondary" as const },
                     {
                       key: "waiting_on_them" as const,
-                      label: "Waiting on Them",
+                      label: "Nunggu Orang",
                       badge: "warning" as const,
                     },
-                    { key: "done" as const, label: "Selesai", badge: "soft" as const },
+                    {
+                      key: "done" as const,
+                      label: `Selesai (${DONE_TAB_DAYS} hari)`,
+                      badge: "soft" as const,
+                    },
                     ...(tabCounts.snoozed > 0 || activeTab === "snoozed"
                       ? [{ key: "snoozed" as const, label: "Snoozed", badge: "secondary" as const }]
                       : []),
@@ -718,16 +833,20 @@ export function DashboardPage() {
                 })}
               </div>
 
-              {triageItems.length === 0 ? (
+              {listItems.length === 0 ? (
                 <div className="bg-card border border-border rounded-2xl p-8 text-center">
                   <p className="text-[14px] text-muted-foreground">
-                    Tidak ada tiket di tab ini. Pikiran aman.
+                    {isSearching
+                      ? "Tidak ada tiket yang cocok."
+                      : "Tidak ada tiket di tab ini. Pikiran aman."}
                   </p>
                 </div>
               ) : (
                 <div className="flex flex-col gap-2.5">
-                  {triageItems.map((t) => {
+                  {listItems.map((t) => {
                     const stale = isTicketStale(t);
+                    const isNew = t.status === "inbox";
+                    const isClosed = t.status === "done" || t.status === "archived";
                     const isSnoozed = Boolean(
                       t.snoozed_until && new Date(t.snoozed_until).getTime() > Date.now()
                     );
@@ -756,6 +875,18 @@ export function DashboardPage() {
                             <span className="font-mono text-[13px] font-semibold text-foreground tabular-nums">
                               {t.ticket_code}
                             </span>
+                            {isNew && (
+                              <Badge variant="highlight">
+                                <span
+                                  className="w-1.5 h-1.5 rounded-full bg-current"
+                                  aria-hidden="true"
+                                />
+                                Baru
+                              </Badge>
+                            )}
+                            {isSearching && (
+                              <Badge variant="outline">{STATUS_LABEL[t.status]}</Badge>
+                            )}
                             <Badge variant="secondary">
                               {t.bucket === "kantor" ? "Kantor" : "Personal"}
                             </Badge>
@@ -763,6 +894,8 @@ export function DashboardPage() {
                               <Badge variant="warning">
                                 Snoozed s/d {formatDateTimeId(t.snoozed_until)}
                               </Badge>
+                            ) : isOverdue && !isClosed ? (
+                              <Badge variant="destructive">Overdue</Badge>
                             ) : stale ? (
                               <Badge variant="highlight-soft">
                                 <span
@@ -771,8 +904,6 @@ export function DashboardPage() {
                                 />
                                 Dingin {getStaleDays(t.last_touched_at)} hari
                               </Badge>
-                            ) : isOverdue ? (
-                              <Badge variant="destructive">Overdue</Badge>
                             ) : (
                               <span className="text-[12px] text-muted-foreground">
                                 {formatRelativeTime(t.created_at)}
@@ -793,7 +924,7 @@ export function DashboardPage() {
                           className="flex flex-wrap items-center gap-1.5 shrink-0"
                           onClick={(e) => e.stopPropagation()}
                         >
-                          {t.status !== "in_progress" && t.status !== "done" && (
+                          {!isClosed && t.status !== "in_progress" && (
                             <Button
                               type="button"
                               variant="primary"
@@ -801,19 +932,31 @@ export function DashboardPage() {
                               onClick={() =>
                                 quickPatch(
                                   t.ticket_code,
-                                  {
-                                    status: "in_progress",
-                                    is_focused: true,
-                                    snoozed_until: null,
-                                  },
-                                  `${t.ticket_code} dipindahkan ke Fokus Hari Ini.`
+                                  { status: "in_progress", snoozed_until: null },
+                                  `${t.ticket_code} masuk Fokus Hari Ini.`
                                 )
                               }
                             >
                               Fokus
                             </Button>
                           )}
-                          {t.status === "inbox" && (
+                          {(isAntre(t.status) || t.status === "in_progress") && (
+                            <Button
+                              type="button"
+                              variant="secondary"
+                              size="sm"
+                              onClick={() =>
+                                quickPatch(
+                                  t.ticket_code,
+                                  { status: "waiting_on_them" },
+                                  `${t.ticket_code} pindah ke Nunggu Orang.`
+                                )
+                              }
+                            >
+                              Nunggu
+                            </Button>
+                          )}
+                          {(t.status === "waiting_on_them" || isClosed) && (
                             <Button
                               type="button"
                               variant="secondary"
@@ -822,30 +965,20 @@ export function DashboardPage() {
                                 quickPatch(
                                   t.ticket_code,
                                   { status: "queued" },
-                                  `${t.ticket_code} masuk antrean.`
+                                  isClosed
+                                    ? `${t.ticket_code} dibuka lagi di Antre.`
+                                    : `${t.ticket_code} kembali ke Antre.`
                                 )
                               }
                             >
-                              Antre
+                              {t.status === "archived"
+                                ? "Pulihkan"
+                                : t.status === "done"
+                                  ? "Buka Lagi"
+                                  : "Ke Antre"}
                             </Button>
                           )}
-                          {t.status !== "waiting_on_them" && t.status !== "done" && (
-                            <Button
-                              type="button"
-                              variant="secondary"
-                              size="sm"
-                              onClick={() =>
-                                quickPatch(
-                                  t.ticket_code,
-                                  { status: "waiting_on_them", is_focused: false },
-                                  `${t.ticket_code} menunggu balasan.`
-                                )
-                              }
-                            >
-                              Waiting
-                            </Button>
-                          )}
-                          {t.status !== "done" && (
+                          {!isClosed && (
                             <SnoozeMenu
                               isSnoozed={isSnoozed}
                               onSnooze={(snoozedUntil) =>
@@ -897,17 +1030,21 @@ export function DashboardPage() {
         open={quickCaptureOpen}
         onOpenChange={setQuickCaptureOpen}
         defaultBucket={activeBucket === "personal" ? "personal" : "kantor"}
-        onCreated={() => {
-          setActiveTab("inbox");
+        onCreated={(ticket) => {
+          if (ticket.status !== "in_progress") setActiveTab("antre");
           refreshData();
         }}
+        onFocusFull={setSwapRequest}
       />
 
       <TicketDetailModal
         ticketCode={detailCode}
-        onClose={() => setDetailCode(null)}
+        onClose={closeDetail}
         onChanged={refreshData}
+        onFocusFull={setSwapRequest}
       />
+
+      <FocusSwapDialog request={swapRequest} onClose={() => setSwapRequest(null)} />
     </div>
   );
 }

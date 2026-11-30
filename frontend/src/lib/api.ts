@@ -67,6 +67,7 @@ export interface CatchupBrief {
   waiting_tickets: Ticket[];
   last_owner_seen_at: string | null;
   last_mcp_agent: { name: string; seen_at: string } | null;
+  focus_limit: number;
 }
 
 export interface PublicTrackingData {
@@ -88,10 +89,19 @@ export interface PublicTrackingData {
 export class ApiError extends Error {
   constructor(
     public readonly status: number,
-    message: string
+    message: string,
+    public readonly body: Record<string, unknown> = {}
   ) {
     super(message);
   }
+}
+
+/** Returns the current focus tickets when the server rejected an action because Fokus is full. */
+export function getFocusFullTickets(err: unknown): Ticket[] | null {
+  if (err instanceof ApiError && err.body.code === "FOCUS_FULL" && Array.isArray(err.body.focused)) {
+    return err.body.focused as Ticket[];
+  }
+  return null;
 }
 
 async function requestJson<T>(url: string, init?: RequestInit): Promise<T> {
@@ -106,7 +116,7 @@ async function requestJson<T>(url: string, init?: RequestInit): Promise<T> {
 
   const body = await res.json().catch(() => ({}));
   if (!res.ok) {
-    throw new ApiError(res.status, body.error || `Request failed (${res.status})`);
+    throw new ApiError(res.status, body.error || `Request failed (${res.status})`, body);
   }
   return body as T;
 }
@@ -154,13 +164,19 @@ export const api = {
     listTickets: (params?: {
       bucket?: TicketBucket;
       status?: TicketStatus;
+      statuses?: TicketStatus[];
       snoozed?: "exclude" | "include" | "only";
       q?: string;
+      include_archived?: boolean;
+      done_within_days?: number;
       limit?: number;
     }) => {
       const qs = new URLSearchParams();
       if (params?.bucket) qs.set("bucket", params.bucket);
       if (params?.status) qs.set("status", params.status);
+      if (params?.statuses?.length) qs.set("statuses", params.statuses.join(","));
+      if (params?.include_archived) qs.set("include_archived", "true");
+      if (params?.done_within_days) qs.set("done_within_days", String(params.done_within_days));
       if (params?.snoozed) qs.set("snoozed", params.snoozed);
       if (params?.q) qs.set("q", params.q);
       if (params?.limit) qs.set("limit", String(params.limit));
@@ -177,6 +193,7 @@ export const api = {
       requester_name?: string;
       requester_contact?: string;
       due_at?: string | null;
+      swap_out_code?: string;
     }) =>
       requestJson<{ ticket: Ticket; tracking_url: string }>("/api/tickets", {
         method: "POST",
@@ -199,6 +216,7 @@ export const api = {
         is_focused: boolean;
         due_at: string | null;
         snoozed_until: string | null;
+        swap_out_code: string;
       }>
     ) =>
       requestJson<{ ticket: Ticket }>(`/api/tickets/${encodeURIComponent(code)}`, {
