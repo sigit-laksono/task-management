@@ -33,7 +33,8 @@ services:
       SESSION_SECRET: ${SESSION_SECRET}
       MCP_BEARER_TOKEN: ${MCP_BEARER_TOKEN}
     ports:
-      - "${APP_PORT:-3002}:${PORT:-3002}"
+      # Bind to localhost only; expose publicly via the HTTPS reverse proxy.
+      - "127.0.0.1:${APP_PORT:-3002}:${PORT:-3002}"
     networks:
       - internal
 

@@ -39,4 +39,8 @@ export class RateLimiter {
     existing.count += 1;
     return { allowed: true, retryAfterSec: 0 };
   }
+
+  reset(key: string): void {
+    this.store.delete(key);
+  }
 }
