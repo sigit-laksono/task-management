@@ -30,3 +30,9 @@ npm-debug.log*
 !.vscode/extensions.json
 .DS_Store
 Thumbs.db
+
+# Private working notes: kept on disk, never published (public GitHub repo)
+docs/0.Draft/
+docs/1.Pembuatan-awal/
+anti-slop/
+AGENTS.md

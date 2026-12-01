@@ -105,5 +105,5 @@ docker compose exec -T db pg_dump -U radar -d ticket_radar --no-owner > backup.s
 ```
 backend/    Fastify API, MCP server, migrasi SQL (src/db/migrations)
 frontend/   React SPA (dashboard, form publik, halaman tracking)
-docs/       PRD, desain, panduan MCP, dan catatan analisa
+docs/       Desain UI, panduan MCP, dan riset manajemen tugas untuk ADHD
 ```
