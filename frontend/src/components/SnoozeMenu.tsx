@@ -1,5 +1,5 @@
 import { AlarmClock, ChevronDown } from "lucide-react";
-import { useState } from "react";
+import { useId, useState } from "react";
 import {
   Button,
   DropdownMenu,
@@ -20,18 +20,23 @@ export function SnoozeMenu({
 }) {
   const [customMode, setCustomMode] = useState(false);
   const [customDate, setCustomDate] = useState("");
+  const customDateId = useId();
 
   if (customMode) {
     return (
       <div
-        className="inline-flex items-center gap-1.5"
+        className="inline-flex flex-wrap items-center gap-1.5"
         onClick={(e) => e.stopPropagation()}
       >
+        <label htmlFor={customDateId} className="text-[12px] font-semibold text-muted-foreground">
+          Bangun
+        </label>
         <input
+          id={customDateId}
           type="date"
           value={customDate}
           onChange={(e) => setCustomDate(e.target.value)}
-          className="px-2.5 py-1 rounded-full bg-surface border border-input text-[12px] font-mono text-foreground"
+          className="min-h-11 md:min-h-0 px-2.5 py-1 rounded-lg bg-surface border border-input text-[12px] font-mono text-foreground focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring"
         />
         <Button
           type="button"
@@ -67,8 +72,8 @@ export function SnoozeMenu({
           onClick={(e) => e.stopPropagation()}
           className={
             buttonSize === "sm"
-              ? "inline-flex items-center gap-1 px-3 py-1 rounded-full border border-border text-foreground hover:bg-accent text-[12px] font-semibold cursor-pointer"
-              : "inline-flex items-center gap-1.5 px-3 py-1.5 rounded-full bg-secondary text-secondary-foreground hover:bg-accent text-[12px] font-semibold cursor-pointer"
+              ? "inline-flex items-center gap-1 min-h-11 md:min-h-0 px-3.5 py-2 md:px-3 md:py-1 rounded-full border border-border text-foreground hover:bg-accent active:opacity-80 text-[12px] font-semibold cursor-pointer focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring"
+              : "inline-flex items-center gap-1.5 min-h-11 md:min-h-0 px-3.5 py-2 md:px-3 md:py-1.5 rounded-full bg-secondary text-secondary-foreground hover:bg-accent active:opacity-80 text-[12px] font-semibold cursor-pointer focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring"
           }
         >
           <AlarmClock size={13} aria-hidden="true" />

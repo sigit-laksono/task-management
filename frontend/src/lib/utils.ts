@@ -83,10 +83,10 @@ function addDaysToDateString(dateStr: string, days: number): string {
   return d.toISOString().slice(0, 10);
 }
 
-/** Nunggu Orang: the follow-up date has passed, time to chase. */
+/** Waiting / On Hold: the follow-up date has passed, time to chase. */
 export function isFollowUpDue(ticket: { status: string; follow_up_at: string | null }): boolean {
   return (
-    ticket.status === "waiting_on_them" &&
+    (ticket.status === "waiting_on_them" || ticket.status === "on_hold") &&
     ticket.follow_up_at !== null &&
     new Date(ticket.follow_up_at).getTime() <= Date.now()
   );
@@ -98,8 +98,13 @@ export function isTicketStale(ticket: {
   last_touched_at: string;
   snoozed_until: string | null;
 }): boolean {
-  // Nunggu Orang uses its follow-up date instead of going cold.
-  if (ticket.status === "done" || ticket.status === "archived" || ticket.status === "waiting_on_them") {
+  // Waiting / On Hold uses its follow-up date instead of going cold.
+  if (
+    ticket.status === "done" ||
+    ticket.status === "archived" ||
+    ticket.status === "waiting_on_them" ||
+    ticket.status === "on_hold"
+  ) {
     return false;
   }
   if (ticket.snoozed_until && new Date(ticket.snoozed_until).getTime() > Date.now()) {

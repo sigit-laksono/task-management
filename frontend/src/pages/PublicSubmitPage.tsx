@@ -84,9 +84,9 @@ export function PublicSubmitPage() {
           type="button"
           onClick={toggleTheme}
           aria-label="Ganti tema tampilan"
-          className="w-9 h-9 rounded-full bg-card border border-border text-foreground flex items-center justify-center hover:bg-accent transition-colors cursor-pointer"
+          className="w-11 h-11 md:w-9 md:h-9 rounded-full bg-card border border-border text-foreground flex items-center justify-center hover:bg-accent active:opacity-80 transition-colors cursor-pointer focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring"
         >
-          {theme === "dark" ? <Sun size={18} /> : <Moon size={18} />}
+          {theme === "dark" ? <Sun size={18} aria-hidden="true" /> : <Moon size={18} aria-hidden="true" />}
         </button>
       </header>
 
@@ -157,14 +157,15 @@ export function PublicSubmitPage() {
 
                 <div className="flex flex-col gap-1.5">
                   <span className="text-[13px] font-semibold">Kategori</span>
-                  <div className="flex items-center gap-2">
+                  <div className="flex items-center gap-2" role="group" aria-label="Kategori">
                     {(["kantor", "personal"] as const).map((cat) => (
                       <button
                         key={cat}
                         type="button"
+                        aria-pressed={bucket === cat}
                         onClick={() => setBucket(cat)}
                         className={cn(
-                          "px-4 py-1.5 rounded-full text-[12px] font-semibold transition-colors cursor-pointer",
+                          "min-h-11 md:min-h-0 px-4 py-2 md:py-1.5 rounded-full text-[12px] font-semibold transition-colors cursor-pointer active:opacity-80 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring",
                           bucket === cat
                             ? "bg-primary text-primary-foreground"
                             : "bg-secondary text-secondary-foreground hover:bg-accent"
@@ -228,7 +229,7 @@ export function PublicSubmitPage() {
               </Alert>
 
               <div className="p-6 rounded-2xl bg-surface border border-border flex flex-col items-center text-center gap-2">
-                <span className="text-[12px] font-semibold text-muted-foreground uppercase tracking-wider">
+                <span className="text-[12px] font-semibold text-muted-foreground">
                   Kode Tiket Anda
                 </span>
                 <span className="font-mono text-[28px] font-bold text-primary tabular-nums">

@@ -1,16 +1,18 @@
 import crypto from "node:crypto";
 import type { PoolClient } from "pg";
-import { getEnv } from "../config/env.js";
+import { getEffectiveAppBaseUrl } from "./settingsService.js";
 import { query, withTransaction } from "../db/pool.js";
 import { wibMorningInDays } from "../lib/dates.js";
 import {
   FOCUS_LIMIT,
   FOLLOW_UP_DEFAULT_DAYS,
   TicketRuleError,
+  normalizeSubtasks,
   resolveCreateStatus,
   resolveStatusPatch,
   resolveWaitingPatch,
   type ResolvedWaiting,
+  type SubtaskInput,
 } from "./ticketRules.js";
 import type {
   NoteAuthorType,
@@ -39,6 +41,7 @@ export interface CreateTicketInput {
   due_at?: string | null;
   metadata?: Record<string, unknown>;
   next_action?: string;
+  subtasks?: SubtaskInput[];
   /** When Fokus is full, return this in_progress ticket to Antre to make room. */
   swap_out_code?: string;
 }
@@ -71,6 +74,7 @@ export interface UpdateTicketInput {
   requester_name?: string;
   requester_contact?: string;
   next_action?: string;
+  subtasks?: SubtaskInput[];
   waiting_for?: string;
   follow_up_at?: string | null;
   /** When Fokus is full, return this in_progress ticket to Antre to make room. */
@@ -88,7 +92,7 @@ export interface TicketWithNotes extends TicketRow {
 }
 
 export function buildTrackingUrl(publicToken: string): string {
-  const base = getEnv().APP_BASE_URL.replace(/\/$/, "");
+  const base = getEffectiveAppBaseUrl();
   return `${base}/t/${publicToken}`;
 }
 
@@ -159,9 +163,9 @@ export async function createTicket(input: CreateTicketInput): Promise<TicketRow>
     const res = await client.query<TicketRow>(
       `INSERT INTO tickets (
         title, description, bucket, status, priority, is_focused,
-        requester_name, requester_contact, source, public_token, due_at, metadata, next_action
+        requester_name, requester_contact, source, public_token, due_at, metadata, next_action, subtasks
       )
-      VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12::jsonb, $13)
+      VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12::jsonb, $13, $14::jsonb)
       RETURNING *`,
       [
         input.title.trim(),
@@ -177,6 +181,7 @@ export async function createTicket(input: CreateTicketInput): Promise<TicketRow>
         dueAt,
         JSON.stringify(input.metadata ?? {}),
         (input.next_action ?? "").trim(),
+        JSON.stringify(normalizeSubtasks(input.subtasks)),
       ]
     );
 
@@ -239,6 +244,10 @@ export async function listTickets(filter: ListTicketsFilter = {}): Promise<Ticke
       t.requester_name ILIKE $${idx} OR
       t.next_action ILIKE $${idx} OR
       t.waiting_for ILIKE $${idx} OR
+      EXISTS (
+        SELECT 1 FROM jsonb_array_elements(t.subtasks) s
+        WHERE s->>'title' ILIKE $${idx}
+      ) OR
       EXISTS (
         SELECT 1 FROM ticket_notes n
         WHERE n.ticket_id = t.id AND n.content ILIKE $${idx}
@@ -447,6 +456,10 @@ async function applyTicketUpdate(
     sets.push(`metadata = tickets.metadata || $${idx++}::jsonb`);
     params.push(JSON.stringify(patch.metadata));
   }
+  if (patch.subtasks !== undefined) {
+    sets.push(`subtasks = $${idx++}::jsonb`);
+    params.push(JSON.stringify(normalizeSubtasks(patch.subtasks)));
+  }
 
   sets.push(`last_touched_at = NOW()`);
   sets.push(`updated_at = NOW()`);
@@ -516,6 +529,7 @@ export interface CatchupBrief {
     queued: number;
     in_progress: number;
     waiting_on_them: number;
+    on_hold: number;
     done: number;
     snoozed: number;
   };
@@ -524,7 +538,7 @@ export interface CatchupBrief {
   overdue_count: number;
   stale_count: number;
   stale_tickets: TicketRow[];
-  /** Nunggu Orang tickets whose follow-up date has passed: time to chase. */
+  /** Waiting / On Hold tickets whose follow-up date has passed: time to chase. */
   follow_up_due_count: number;
   follow_up_due_tickets: TicketRow[];
   due_soon_tickets: TicketRow[];
@@ -550,6 +564,7 @@ export async function getCatchupBrief(options?: {
     queued: string;
     in_progress: string;
     waiting_on_them: string;
+    on_hold: string;
     done: string;
     snoozed: string;
   }>(`
@@ -561,16 +576,17 @@ export async function getCatchupBrief(options?: {
       COUNT(*) FILTER (WHERE status = 'queued' AND (snoozed_until IS NULL OR snoozed_until <= NOW())) AS queued,
       COUNT(*) FILTER (WHERE status = 'in_progress' AND (snoozed_until IS NULL OR snoozed_until <= NOW())) AS in_progress,
       COUNT(*) FILTER (WHERE status = 'waiting_on_them' AND (snoozed_until IS NULL OR snoozed_until <= NOW())) AS waiting_on_them,
+      COUNT(*) FILTER (WHERE status = 'on_hold' AND (snoozed_until IS NULL OR snoozed_until <= NOW())) AS on_hold,
       COUNT(*) FILTER (WHERE status = 'done') AS done,
       COUNT(*) FILTER (WHERE snoozed_until IS NOT NULL AND snoozed_until > NOW() AND status NOT IN ('done', 'archived')) AS snoozed
     FROM tickets
   `);
 
-  // Nunggu Orang is tracked by its follow-up date instead of going "cold".
+  // Waiting / On Hold tickets are tracked by their follow-up date instead of going "cold".
   const staleRes = await query<TicketRow>(
     `SELECT *
      FROM tickets
-     WHERE status NOT IN ('done', 'archived', 'waiting_on_them')
+     WHERE status NOT IN ('done', 'archived', 'waiting_on_them', 'on_hold')
        AND (snoozed_until IS NULL OR snoozed_until <= NOW())
        AND (
          (priority IN ('high', 'urgent') AND last_touched_at < NOW() - make_interval(days => $1))
@@ -605,7 +621,7 @@ export async function getCatchupBrief(options?: {
   const waitingRes = await query<TicketRow>(
     `SELECT *
      FROM tickets
-     WHERE status = 'waiting_on_them'
+     WHERE status IN ('waiting_on_them', 'on_hold')
        AND (snoozed_until IS NULL OR snoozed_until <= NOW())
      ORDER BY last_touched_at ASC
      LIMIT 20`
@@ -614,7 +630,7 @@ export async function getCatchupBrief(options?: {
   const followUpRes = await query<TicketRow>(
     `SELECT *
      FROM tickets
-     WHERE status = 'waiting_on_them'
+     WHERE status IN ('waiting_on_them', 'on_hold')
        AND follow_up_at IS NOT NULL
        AND follow_up_at <= NOW()
        AND (snoozed_until IS NULL OR snoozed_until <= NOW())
@@ -642,6 +658,7 @@ export async function getCatchupBrief(options?: {
       queued: Number(raw.queued),
       in_progress: Number(raw.in_progress),
       waiting_on_them: Number(raw.waiting_on_them),
+      on_hold: Number(raw.on_hold),
       done: Number(raw.done),
       snoozed: Number(raw.snoozed),
     },

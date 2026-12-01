@@ -1,12 +1,15 @@
 import {
   Archive,
   ArrowDownToLine,
-  ArrowRight,
+  Check,
   ExternalLink,
   Hourglass,
   Link2,
+  ListChecks,
   Play,
+  Plus,
   User,
+  X,
 } from "lucide-react";
 import { useEffect, useState, type FormEvent } from "react";
 import type { FocusSwapRequest } from "@/components/FocusSwapDialog";
@@ -14,7 +17,7 @@ import { InlineEdit } from "@/components/InlineEdit";
 import { SnoozeMenu } from "@/components/SnoozeMenu";
 import { useToast } from "@/components/Toast";
 import { Badge, Button, Modal, PillSelect } from "@/components/ui";
-import { STATUS_LABEL } from "@/lib/status";
+import { STATUS_LABEL, isWaitingStatus } from "@/lib/status";
 import {
   api,
   ApiError,
@@ -37,9 +40,11 @@ import {
 } from "@/lib/utils";
 
 const STATUS_OPTIONS: Array<{ value: TicketStatus; label: string }> = [
+  { value: "inbox", label: STATUS_LABEL.inbox },
   { value: "queued", label: STATUS_LABEL.queued },
   { value: "in_progress", label: `${STATUS_LABEL.in_progress} (Fokus)` },
   { value: "waiting_on_them", label: STATUS_LABEL.waiting_on_them },
+  { value: "on_hold", label: STATUS_LABEL.on_hold },
   { value: "done", label: STATUS_LABEL.done },
   { value: "archived", label: STATUS_LABEL.archived },
 ];
@@ -72,7 +77,9 @@ export function TicketDetailModal({
   const [loading, setLoading] = useState(false);
   const [noteVis, setNoteVis] = useState<NoteVisibility>("internal");
   const [noteText, setNoteText] = useState("");
+  const [noteFormOpen, setNoteFormOpen] = useState(false);
   const [savingNote, setSavingNote] = useState(false);
+  const [newSubtask, setNewSubtask] = useState("");
 
   useEffect(() => {
     if (!ticketCode) {
@@ -82,6 +89,8 @@ export function TicketDetailModal({
     setLoading(true);
     setNoteVis("internal"); // Always lock back to internal on open
     setNoteText("");
+    setNoteFormOpen(false);
+    setNewSubtask("");
     api.owner
       .getTicket(ticketCode)
       .then((res) => {
@@ -144,6 +153,7 @@ export function TicketDetailModal({
         prev ? { ...prev, notes: [...prev.notes, res.note] } : null
       );
       setNoteText("");
+      setNoteFormOpen(false);
       onChanged();
       showToast(
         noteVis === "internal"
@@ -256,7 +266,7 @@ export function TicketDetailModal({
           <div className="flex flex-wrap items-center gap-2">
             <PillSelect
               ariaLabel="Ubah status tiket"
-              value={ticket.status === "inbox" ? "queued" : ticket.status}
+              value={ticket.status}
               options={STATUS_OPTIONS}
               onValueChange={(status) =>
                 patchTicket({ status }, `Status: ${STATUS_LABEL[status]}.`)
@@ -276,19 +286,25 @@ export function TicketDetailModal({
               options={PRIORITY_OPTIONS}
               onValueChange={(priority) => patchTicket({ priority }, `Prioritas -> ${priority}`)}
             />
-            <input
-              type="date"
-              aria-label="Target tanggal"
-              value={toDateInputValue(ticket.due_at)}
-              onChange={(e) =>
-                patchTicket(
-                  // Send the plain date; the server turns it into 23:59 WIB of that day.
-                  { due_at: e.target.value || null },
-                  e.target.value ? "Deadline diperbarui." : "Deadline dihapus."
-                )
-              }
-              className="px-3 py-1 rounded-full bg-secondary text-secondary-foreground font-mono text-[12px] focus:outline-none focus:ring-2 focus:ring-ring"
-            />
+            <label
+              htmlFor="detail-due-date"
+              className="inline-flex items-center gap-1.5 text-[12px] font-semibold text-muted-foreground"
+            >
+              <span>Target</span>
+              <input
+                id="detail-due-date"
+                type="date"
+                value={toDateInputValue(ticket.due_at)}
+                onChange={(e) =>
+                  patchTicket(
+                    // Send the plain date; the server turns it into 23:59 WIB of that day.
+                    { due_at: e.target.value || null },
+                    e.target.value ? "Deadline diperbarui." : "Deadline dihapus."
+                  )
+                }
+                className="min-h-11 md:min-h-0 px-3 py-1 rounded-lg bg-secondary text-secondary-foreground border border-input font-mono text-[12px] focus:outline-none focus:ring-2 focus:ring-ring"
+              />
+            </label>
           </div>
 
           <div className="flex flex-wrap items-center justify-between gap-3">
@@ -344,12 +360,12 @@ export function TicketDetailModal({
           </div>
 
           {/* Context: the first thing to read when coming back to this ticket */}
-          {ticket.status === "waiting_on_them" ? (
+          {isWaitingStatus(ticket.status) ? (
             <div className="flex flex-col gap-2 px-4 py-3 rounded-xl bg-warning/40 border border-border">
               <div className="flex items-center gap-1.5 text-[12px] font-semibold text-muted-foreground">
                 <Hourglass size={14} aria-hidden="true" />
                 <span>
-                  Nunggu Orang
+                  {STATUS_LABEL[ticket.status]}
                   {ticket.waiting_since &&
                     ` · sejak ${formatRelativeTime(ticket.waiting_since).toLowerCase()}`}
                 </span>
@@ -377,27 +393,136 @@ export function TicketDetailModal({
                       e.target.value ? "Follow-up diatur." : "Follow-up dihapus."
                     )
                   }
-                  className="px-3 py-1 rounded-full bg-card text-foreground font-mono text-[12px] border border-border focus:outline-none focus:ring-2 focus:ring-ring"
+                  className="min-h-11 md:min-h-0 px-3 py-1 rounded-lg bg-card text-foreground font-mono text-[12px] border border-input focus:outline-none focus:ring-2 focus:ring-ring"
                 />
                 <span>jam 08:30 WIB</span>
               </label>
             </div>
           ) : (
-            <div className="flex flex-col gap-1 px-4 py-3 rounded-xl bg-soft/40 border border-border">
-              <span className="flex items-center gap-1.5 text-[12px] font-semibold text-muted-foreground">
-                <ArrowRight size={14} aria-hidden="true" />
-                Langkah berikutnya
-              </span>
-              <InlineEdit
-                value={ticket.next_action}
-                ariaLabel="Langkah berikutnya"
-                placeholder="Apa satu langkah kecil berikutnya? Klik untuk isi."
-                maxLength={160}
-                onSave={(next_action) => patchTicket({ next_action }, "Langkah berikutnya disimpan.")}
-                className="text-[14px] font-medium"
-                inputClassName="text-[14px]"
-              />
-            </div>
+            (() => {
+              const subtasks = ticket.subtasks ?? [];
+              const doneCount = subtasks.filter((s) => s.done).length;
+
+              function makeSubtaskId() {
+                return typeof crypto !== "undefined" && typeof crypto.randomUUID === "function"
+                  ? crypto.randomUUID()
+                  : `st-${Date.now()}-${Math.random().toString(36).slice(2, 8)}`;
+              }
+
+              function handleAddSubtask(e: FormEvent) {
+                e.preventDefault();
+                const title = newSubtask.trim();
+                if (!title) return;
+                setNewSubtask("");
+                patchTicket(
+                  { subtasks: [...subtasks, { id: makeSubtaskId(), title, done: false }] },
+                  "Sub-task ditambahkan."
+                );
+              }
+
+              return (
+                <div className="flex flex-col gap-2.5 px-4 py-3 rounded-xl bg-soft/40 border border-border">
+                  <div className="flex items-center justify-between gap-2">
+                    <span className="flex items-center gap-1.5 text-[12px] font-semibold text-muted-foreground">
+                      <ListChecks size={14} aria-hidden="true" />
+                      Sub-task
+                    </span>
+                    {subtasks.length > 0 && (
+                      <span className="font-mono text-[11px] font-semibold text-muted-foreground tabular-nums">
+                        {doneCount}/{subtasks.length} selesai
+                      </span>
+                    )}
+                  </div>
+
+                  {subtasks.length > 0 && (
+                    <ul className="flex flex-col gap-1.5">
+                      {subtasks.map((st) => (
+                        <li
+                          key={st.id}
+                          className="group flex items-center gap-2 rounded-lg px-2 py-1 bg-card/70 border border-border/60"
+                        >
+                          <button
+                            type="button"
+                            role="checkbox"
+                            aria-checked={st.done}
+                            aria-label={st.done ? `Buka lagi ${st.title}` : `Selesaikan ${st.title}`}
+                            onClick={() => {
+                              const next = subtasks.map((item) =>
+                                item.id === st.id ? { ...item, done: !item.done } : item
+                              );
+                              patchTicket({ subtasks: next }, st.done ? "Sub-task dibuka lagi." : "Sub-task selesai.");
+                            }}
+                            className="w-11 h-11 md:w-5 md:h-5 -ml-2.5 md:ml-0 rounded-lg flex items-center justify-center shrink-0 cursor-pointer focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring"
+                          >
+                            <span
+                              className={cn(
+                                "w-4 h-4 rounded flex items-center justify-center border transition-colors",
+                                st.done
+                                  ? "bg-primary border-primary text-primary-foreground"
+                                  : "bg-card border-input hover:border-primary"
+                              )}
+                            >
+                              {st.done && <Check size={11} strokeWidth={3} aria-hidden="true" />}
+                            </span>
+                          </button>
+
+                          <div className="flex-1 min-w-0">
+                            <InlineEdit
+                              value={st.title}
+                              ariaLabel={`Edit sub-task ${st.title}`}
+                              placeholder="Nama sub-task..."
+                              maxLength={160}
+                              onSave={(title) => {
+                                const trimmed = title.trim();
+                                if (!trimmed) return;
+                                const next = subtasks.map((item) =>
+                                  item.id === st.id ? { ...item, title: trimmed } : item
+                                );
+                                patchTicket({ subtasks: next }, "Sub-task diperbarui.");
+                              }}
+                              className={cn(
+                                "text-[13px] font-medium py-0.5",
+                                st.done && "line-through text-muted-foreground"
+                              )}
+                              inputClassName="text-[13px]"
+                            />
+                          </div>
+
+                          <button
+                            type="button"
+                            aria-label={`Hapus sub-task ${st.title}`}
+                            onClick={() => {
+                              const next = subtasks.filter((item) => item.id !== st.id);
+                              patchTicket({ subtasks: next }, "Sub-task dihapus.");
+                            }}
+                            className="w-11 h-11 md:w-7 md:h-7 flex items-center justify-center rounded-lg text-muted-foreground hover:text-destructive opacity-70 hover:opacity-100 transition-opacity cursor-pointer shrink-0 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring"
+                          >
+                            <X size={13} aria-hidden="true" />
+                          </button>
+                        </li>
+                      ))}
+                    </ul>
+                  )}
+
+                  <form onSubmit={handleAddSubtask} className="flex items-center gap-2">
+                    <input
+                      type="text"
+                      maxLength={160}
+                      value={newSubtask}
+                      onChange={(e) => setNewSubtask(e.target.value)}
+                      placeholder="+ Tambah sub-task... (tekan Enter)"
+                      aria-label="Tambah sub-task baru"
+                      className="flex-1 px-3 py-1.5 rounded-lg bg-card border border-input text-foreground placeholder:text-muted-foreground text-[13px] focus:outline-none focus:ring-2 focus:ring-ring"
+                    />
+                    {newSubtask.trim() && (
+                      <Button type="submit" variant="secondary" size="sm">
+                        Tambah
+                      </Button>
+                    )}
+                  </form>
+                </div>
+              );
+            })()
           )}
 
           {/* Requester & Tracking Link */}
@@ -450,7 +575,7 @@ export function TicketDetailModal({
 
           {/* Raw Description */}
           <div className="flex flex-col gap-1">
-            <span className="font-mono text-[12px] text-muted-foreground uppercase">
+            <span className="text-[12px] font-semibold text-muted-foreground">
               Deskripsi Mentah
             </span>
             <InlineEdit
@@ -528,72 +653,105 @@ export function TicketDetailModal({
             </div>
           </div>
 
-          {/* Add Note Form (Default Locked to Internal) */}
-          <form onSubmit={handleAddNote} className="flex flex-col gap-2.5 pt-3 border-t border-border">
-            <div className="flex items-center justify-between">
-              <span className="text-[12px] font-semibold text-muted-foreground">
-                Tambah Catatan Baru
+          {/* Add Note Form (Optional / Collapsible, Default Locked to Internal) */}
+          {!noteFormOpen ? (
+            <div className="pt-3 border-t border-border flex items-center justify-between gap-2">
+              <span className="text-[12px] text-muted-foreground">
+                Perlu catat konteks atau kirim update ke pengirim?
               </span>
-              <div className="inline-flex rounded-full p-0.5 bg-secondary">
-                <button
-                  type="button"
-                  onClick={() => setNoteVis("internal")}
-                  className={cn(
-                    "px-3.5 py-1 rounded-full text-[12px] font-semibold cursor-pointer transition-colors",
-                    noteVis === "internal"
-                      ? "bg-card text-foreground shadow-sm"
-                      : "text-muted-foreground"
-                  )}
-                >
-                  Internal
-                </button>
-                <button
-                  type="button"
-                  onClick={() => setNoteVis("public")}
-                  className={cn(
-                    "px-3.5 py-1 rounded-full text-[12px] font-semibold cursor-pointer transition-colors",
-                    noteVis === "public"
-                      ? "bg-soft text-soft-foreground"
-                      : "text-muted-foreground"
-                  )}
-                >
-                  Public
-                </button>
-              </div>
-            </div>
-
-            <textarea
-              required
-              rows={3}
-              value={noteText}
-              onChange={(e) => setNoteText(e.target.value)}
-              onKeyDown={(e) => {
-                if (e.key === "Enter" && (e.ctrlKey || e.metaKey)) {
-                  e.preventDefault();
-                  e.currentTarget.form?.requestSubmit();
-                }
-              }}
-              placeholder={
-                noteVis === "internal"
-                  ? "Tulis catatan internal (aman dari klien). Bisa tempel chat WA..."
-                  : "Tulis update publik (terlihat di halaman /t/:token)..."
-              }
-              className={cn(
-                "w-full px-4 py-2.5 rounded-xl bg-surface border text-foreground text-[13px] focus:outline-none focus:ring-2 focus:ring-ring resize-y",
-                noteVis === "public" ? "border-soft-foreground/40" : "border-input"
-              )}
-            />
-            <div className="flex items-center justify-between gap-2">
-              <span className="text-[11px] text-muted-foreground">Ctrl+Enter untuk simpan</span>
-              <Button type="submit" variant="primary" disabled={savingNote}>
-                {savingNote
-                  ? "..."
-                  : noteVis === "public"
-                    ? "Kirim Update Publik"
-                    : "Simpan Catatan"}
+              <Button
+                type="button"
+                variant="secondary"
+                size="sm"
+                onClick={() => setNoteFormOpen(true)}
+              >
+                <Plus size={14} aria-hidden="true" />
+                Tambah Catatan
               </Button>
             </div>
-          </form>
+          ) : (
+            <form onSubmit={handleAddNote} className="flex flex-col gap-2.5 pt-3 border-t border-border">
+              <div className="flex items-center justify-between gap-2">
+                <span className="text-[12px] font-semibold text-muted-foreground">
+                  Tambah Catatan Baru (Opsional)
+                </span>
+                <div className="inline-flex rounded-full p-0.5 bg-secondary" role="group" aria-label="Visibilitas catatan">
+                  <button
+                    type="button"
+                    aria-pressed={noteVis === "internal"}
+                    onClick={() => setNoteVis("internal")}
+                    className={cn(
+                      "min-h-11 md:min-h-0 px-4 md:px-3.5 py-2 md:py-1 rounded-full text-[12px] font-semibold cursor-pointer transition-colors focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring",
+                      noteVis === "internal"
+                        ? "bg-card text-foreground shadow-sm"
+                        : "text-muted-foreground"
+                    )}
+                  >
+                    Internal
+                  </button>
+                  <button
+                    type="button"
+                    aria-pressed={noteVis === "public"}
+                    onClick={() => setNoteVis("public")}
+                    className={cn(
+                      "min-h-11 md:min-h-0 px-4 md:px-3.5 py-2 md:py-1 rounded-full text-[12px] font-semibold cursor-pointer transition-colors focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring",
+                      noteVis === "public"
+                        ? "bg-soft text-soft-foreground"
+                        : "text-muted-foreground"
+                    )}
+                  >
+                    Public
+                  </button>
+                </div>
+              </div>
+
+              <textarea
+                required
+                autoFocus
+                rows={3}
+                value={noteText}
+                onChange={(e) => setNoteText(e.target.value)}
+                onKeyDown={(e) => {
+                  if (e.key === "Enter" && (e.ctrlKey || e.metaKey)) {
+                    e.preventDefault();
+                    e.currentTarget.form?.requestSubmit();
+                  }
+                }}
+                placeholder={
+                  noteVis === "internal"
+                    ? "Tulis catatan internal (aman dari klien). Bisa tempel chat WA..."
+                    : "Tulis update publik (terlihat di halaman /t/:token)..."
+                }
+                className={cn(
+                  "w-full px-4 py-2.5 rounded-xl bg-surface border text-foreground text-[13px] focus:outline-none focus:ring-2 focus:ring-ring resize-y",
+                  noteVis === "public" ? "border-soft-foreground/40" : "border-input"
+                )}
+              />
+              <div className="flex items-center justify-between gap-2">
+                <span className="text-[11px] text-muted-foreground">Ctrl+Enter untuk simpan</span>
+                <div className="flex items-center gap-2">
+                  <Button
+                    type="button"
+                    variant="ghost"
+                    size="sm"
+                    onClick={() => {
+                      setNoteText("");
+                      setNoteFormOpen(false);
+                    }}
+                  >
+                    Batal
+                  </Button>
+                  <Button type="submit" variant="primary" disabled={savingNote}>
+                    {savingNote
+                      ? "..."
+                      : noteVis === "public"
+                        ? "Kirim Update Publik"
+                        : "Simpan Catatan"}
+                  </Button>
+                </div>
+              </div>
+            </form>
+          )}
         </div>
       )}
     </Modal>

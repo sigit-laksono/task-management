@@ -4,12 +4,19 @@ export type TicketStatus =
   | "queued"
   | "in_progress"
   | "waiting_on_them"
+  | "on_hold"
   | "done"
   | "archived";
 export type TicketPriority = "low" | "normal" | "high" | "urgent";
 export type TicketSource = "mcp" | "web_form" | "manual";
 export type NoteAuthorType = "owner" | "mcp_agent" | "requester";
 export type NoteVisibility = "internal" | "public";
+
+export interface TicketSubtask {
+  id: string;
+  title: string;
+  done: boolean;
+}
 
 export interface Ticket {
   id: string;
@@ -28,6 +35,7 @@ export interface Ticket {
   snoozed_until: string | null;
   metadata: Record<string, unknown>;
   next_action: string;
+  subtasks: TicketSubtask[];
   waiting_for: string;
   waiting_since: string | null;
   follow_up_at: string | null;
@@ -58,6 +66,7 @@ export interface CatchupBrief {
     queued: number;
     in_progress: number;
     waiting_on_them: number;
+    on_hold: number;
     done: number;
     snoozed: number;
   };
@@ -104,6 +113,7 @@ export type TicketPatch = Partial<{
   requester_name: string;
   requester_contact: string;
   next_action: string;
+  subtasks: TicketSubtask[];
   waiting_for: string;
   follow_up_at: string | null;
   swap_out_code: string;
@@ -121,6 +131,7 @@ const UNDOABLE_FIELDS = [
   "requester_name",
   "requester_contact",
   "next_action",
+  "subtasks",
   "waiting_for",
   "follow_up_at",
 ] as const;
@@ -137,7 +148,7 @@ export function buildUndoPatch(before: Ticket, patch: TicketPatch): TicketPatch 
   // Snoozing or status changes can move a ticket between Antre / Dikerjakan / Nunggu Orang,
   // so an undo always puts the status back, plus the waiting bookkeeping when it was waiting.
   undo.status = before.status;
-  if (before.status === "waiting_on_them") {
+  if (before.status === "waiting_on_them" || before.status === "on_hold") {
     undo.waiting_for = before.waiting_for;
     undo.follow_up_at = before.follow_up_at;
   }
@@ -184,11 +195,32 @@ async function requestJson<T>(url: string, init?: RequestInit): Promise<T> {
   return body as T;
 }
 
+export interface RuntimeSettings {
+  app_base_url: string;
+  app_base_url_source: "settings" | "env";
+  admin_password_source: "settings" | "env" | "setup_required";
+  mcp_bearer_token: string;
+  mcp_endpoint_url: string;
+  mcp_token_source: "settings" | "env" | "auto";
+  session_secret_source: "settings" | "env" | "auto";
+  runtime: {
+    node_env: string;
+    port: number;
+    database_target: string;
+  };
+  updated_at: string | null;
+}
+
 export const api = {
   auth: {
-    me: () => requestJson<{ authenticated: boolean }>("/api/auth/me"),
+    me: () => requestJson<{ authenticated: boolean; setup_required: boolean }>("/api/auth/me"),
+    setup: (password: string) =>
+      requestJson<{ authenticated: boolean; setup_required: boolean }>("/api/auth/setup", {
+        method: "POST",
+        body: JSON.stringify({ password }),
+      }),
     login: (password: string) =>
-      requestJson<{ authenticated: boolean }>("/api/auth/login", {
+      requestJson<{ authenticated: boolean; setup_required: boolean }>("/api/auth/login", {
         method: "POST",
         body: JSON.stringify({ password }),
       }),
@@ -257,6 +289,7 @@ export const api = {
       requester_contact?: string;
       due_at?: string | null;
       next_action?: string;
+      subtasks?: Array<{ id?: string; title: string; done?: boolean }>;
       swap_out_code?: string;
     }) =>
       requestJson<{ ticket: Ticket; tracking_url: string }>("/api/tickets", {
@@ -283,5 +316,27 @@ export const api = {
           body: JSON.stringify(payload),
         }
       ),
+
+    settings: {
+      get: () => requestJson<{ settings: RuntimeSettings }>("/api/settings"),
+      updateGeneral: (payload: { app_base_url: string }) =>
+        requestJson<{ settings: RuntimeSettings }>("/api/settings/general", {
+          method: "PATCH",
+          body: JSON.stringify(payload),
+        }),
+      changePassword: (payload: { current_password: string; new_password: string }) =>
+        requestJson<{ settings: RuntimeSettings }>("/api/settings/password", {
+          method: "POST",
+          body: JSON.stringify(payload),
+        }),
+      rotateMcpToken: () =>
+        requestJson<{ settings: RuntimeSettings }>("/api/settings/mcp-token/rotate", {
+          method: "POST",
+        }),
+      rotateSessionSecret: () =>
+        requestJson<{ settings: RuntimeSettings }>("/api/settings/session-secret/rotate", {
+          method: "POST",
+        }),
+    },
   },
 };

@@ -10,7 +10,9 @@ import { checkDbHealth, closePool } from "./db/pool.js";
 import { registerMcpRoutes } from "./mcp/server.js";
 import { registerAuthRoutes } from "./routes/auth.js";
 import { registerPublicRoutes } from "./routes/public.js";
+import { registerSettingsRoutes } from "./routes/settings.js";
 import { registerTicketRoutes } from "./routes/tickets.js";
+import { initRuntimeSettings } from "./services/settingsService.js";
 
 const __dirname = path.dirname(fileURLToPath(import.meta.url));
 
@@ -23,6 +25,8 @@ async function bootstrap() {
   } else {
     console.log("[db] Schema up to date.");
   }
+
+  await initRuntimeSettings();
 
   const app = Fastify({
     logger: false,
@@ -43,6 +47,7 @@ async function bootstrap() {
   await registerAuthRoutes(app);
   await registerPublicRoutes(app);
   await registerTicketRoutes(app);
+  await registerSettingsRoutes(app);
   await registerMcpRoutes(app);
 
   // Serve built React frontend in production / single-container mode

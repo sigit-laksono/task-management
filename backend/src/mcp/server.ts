@@ -4,6 +4,7 @@ import { StreamableHTTPServerTransport } from "@modelcontextprotocol/sdk/server/
 import { isInitializeRequest } from "@modelcontextprotocol/sdk/types.js";
 import type { FastifyInstance, FastifyReply, FastifyRequest } from "fastify";
 import { z } from "zod";
+import { TICKET_STATUSES } from "../db/types.js";
 import { verifyMcpBearerToken } from "../lib/auth.js";
 import { InvalidDateError, normalizeDueDate, normalizeMorningDate } from "../lib/dates.js";
 import { FOCUS_LIMIT, TicketRuleError } from "../services/ticketRules.js";
@@ -92,9 +93,7 @@ function createRadarMcpServer(getAgentName: () => string): McpServer {
         "Daftar tiket terfilter berdasarkan bucket (kantor/personal), status, priority, is_focused, dan opsi snooze.",
       inputSchema: {
         bucket: z.enum(["kantor", "personal"]).optional(),
-        status: z
-          .enum(["inbox", "queued", "in_progress", "waiting_on_them", "done", "archived"])
-          .optional(),
+        status: z.enum(TICKET_STATUSES).optional(),
         priority: z.enum(["low", "normal", "high", "urgent"]).optional(),
         is_focused: z.boolean().optional(),
         include_snoozed: z.boolean().optional().default(false),
@@ -186,6 +185,17 @@ function createRadarMcpServer(getAgentName: () => string): McpServer {
           .describe(
             "Satu kalimat pendek: langkah fisik berikutnya yang harus dilakukan owner, misal 'Kirim draft sizing ke Budi'."
           ),
+        subtasks: z
+          .array(
+            z.object({
+              id: z.string().max(64).optional(),
+              title: z.string().min(1).max(160),
+              done: z.boolean().optional().default(false),
+            })
+          )
+          .max(50)
+          .optional()
+          .describe("Daftar sub-task checklist untuk tiket ini."),
       },
     },
     async (args) => {
@@ -213,6 +223,7 @@ function createRadarMcpServer(getAgentName: () => string): McpServer {
         source: "mcp",
         metadata,
         next_action: args.next_action,
+        subtasks: args.subtasks,
       });
 
       return jsonToolResult({
@@ -229,19 +240,17 @@ function createRadarMcpServer(getAgentName: () => string): McpServer {
       title: "Update Ticket",
       description:
         `Ubah status, bucket (kantor/personal), prioritas, deadline, snooze, atau Fokus Hari Ini. Otomatis memperbarui last_touched_at.
-Model status yang dilihat owner: Antre (inbox/queued), Dikerjakan (in_progress = Fokus Hari Ini, maksimal ${FOCUS_LIMIT} tiket), Nunggu Orang (waiting_on_them), Selesai (done).
+Model status: Baru/Antre (inbox/queued), Dikerjakan (in_progress = Fokus Hari Ini, maksimal ${FOCUS_LIMIT} tiket), Menunggu Pelapor (waiting_on_them), On Hold (on_hold = tunggu pihak lain/vendor/tim internal), Selesai (done), Ditutup/Arsip (archived).
 - status 'in_progress' atau is_focused=true memasukkan tiket ke Fokus. is_focused=false mengembalikannya ke Antre (queued).
 - Jika Fokus penuh, tool mengembalikan error FOCUS_FULL beserta daftar tiket fokus. Tanyakan ke owner tiket mana yang dikembalikan ke Antre, lalu panggil ulang dengan swap_out_ticket_code. Jangan memilih sendiri.
 - Snooze pada tiket in_progress memindahkannya ke Antre.
-- Saat memindahkan ke waiting_on_them, isi waiting_for (nunggu apa dari siapa). follow_up_at default 3 hari lagi jam 08:30 WIB. Keluar dari waiting_on_them menghapus waiting_for dan follow_up_at.
+- Saat memindahkan ke waiting_on_them atau on_hold, isi waiting_for (nunggu apa dari siapa). follow_up_at default 3 hari lagi jam 08:30 WIB. Keluar dari kedua status tunggu tersebut menghapus waiting_for dan follow_up_at.
 - next_action: satu kalimat langkah berikutnya, tampil di kartu tiket. Perbarui saat konteks berubah.
 Untuk membatalkan/menghapus tiket, ubah status menjadi 'archived' (tidak ada hard delete).`,
       inputSchema: {
         ticket_code: z.string().optional().describe("Kode tiket, misalnya REQ-012."),
         id: z.string().optional().describe("UUID tiket jika tidak memakai ticket_code."),
-        status: z
-          .enum(["inbox", "queued", "in_progress", "waiting_on_them", "done", "archived"])
-          .optional(),
+        status: z.enum(TICKET_STATUSES).optional(),
         bucket: z.enum(["kantor", "personal"]).optional(),
         priority: z.enum(["low", "normal", "high", "urgent"]).optional(),
         due_at: z
@@ -261,17 +270,28 @@ Untuk membatalkan/menghapus tiket, ubah status menjadi 'archived' (tidak ada har
         requester_name: z.string().max(120).optional(),
         requester_contact: z.string().max(160).optional(),
         next_action: z.string().max(160).optional().describe("Langkah berikutnya, satu kalimat."),
+        subtasks: z
+          .array(
+            z.object({
+              id: z.string().max(64).optional(),
+              title: z.string().min(1).max(160),
+              done: z.boolean().optional().default(false),
+            })
+          )
+          .max(50)
+          .optional()
+          .describe("Daftar sub-task checklist ({ id?, title, done? })."),
         waiting_for: z
           .string()
           .max(160)
           .optional()
-          .describe("Hanya untuk waiting_on_them: nunggu apa dari siapa."),
+          .describe("Untuk waiting_on_them / on_hold: nunggu apa dari siapa."),
         follow_up_at: z
           .string()
           .nullable()
           .optional()
           .describe(
-            "Hanya untuk waiting_on_them: kapan menagih. YYYY-MM-DD berarti 08:30 WIB hari itu. null = tanpa follow-up."
+            "Untuk waiting_on_them / on_hold: kapan menagih. YYYY-MM-DD berarti 08:30 WIB hari itu. null = tanpa follow-up."
           ),
         swap_out_ticket_code: z
           .string()

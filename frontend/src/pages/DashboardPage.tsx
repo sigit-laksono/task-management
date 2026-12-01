@@ -1,27 +1,41 @@
 import {
-  ArrowRight,
+  AlertCircle,
   CheckCircle2,
+  Columns3,
   Hourglass,
   LayoutDashboard,
   Link2,
-  ListTodo,
+  ListChecks,
   LogOut,
   Moon,
+  MoreVertical,
   Plus,
   PlusCircle,
   Radar,
   Search,
+  Settings,
   Sun,
 } from "lucide-react";
-import { useCallback, useEffect, useMemo, useRef, useState } from "react";
+import { useCallback, useEffect, useMemo, useRef, useState, type KeyboardEvent as ReactKeyboardEvent } from "react";
 import { useNavigate } from "react-router-dom";
 import { FocusSwapDialog, type FocusSwapRequest } from "@/components/FocusSwapDialog";
+import { KanbanBoard, type KanbanColumnId } from "@/components/KanbanBoard";
 import { QuickCaptureModal } from "@/components/QuickCaptureModal";
+import { SettingsModal, type SettingsTab } from "@/components/SettingsModal";
 import { SnoozeMenu } from "@/components/SnoozeMenu";
 import { TicketDetailModal } from "@/components/TicketDetailModal";
-import { WaitingDialog } from "@/components/WaitingDialog";
+import { WaitingDialog, type WaitingStatus } from "@/components/WaitingDialog";
 import { useToast } from "@/components/Toast";
-import { Alert, Badge, BrandMark, Button } from "@/components/ui";
+import {
+  Alert,
+  Badge,
+  BrandMark,
+  Button,
+  DropdownMenu,
+  DropdownMenuContent,
+  DropdownMenuItem,
+  DropdownMenuTrigger,
+} from "@/components/ui";
 import {
   api,
   ApiError,
@@ -32,7 +46,7 @@ import {
   type TicketBucket,
   type TicketPatch,
 } from "@/lib/api";
-import { STATUS_LABEL, isAntre } from "@/lib/status";
+import { STATUS_LABEL, isAntre, isWaitingStatus } from "@/lib/status";
 import { useTheme } from "@/lib/theme";
 import {
   cn,
@@ -45,32 +59,58 @@ import {
 } from "@/lib/utils";
 
 type BucketFilter = "all" | TicketBucket;
-type TriageTab = "antre" | "waiting_on_them" | "done" | "snoozed";
+type TriageTab = "antre" | "waiting_on_them" | "on_hold" | "done" | "snoozed";
+type DashboardView = "radar" | "kanban";
 
 const DONE_TAB_DAYS = 14;
 const DEFAULT_FOCUS_LIMIT = 3;
 const AUTO_REFRESH_MS = 60_000;
 const DUE_SOON_MS = 48 * 60 * 60 * 1000;
 
-/** "→ next step" under a ticket title: the first thing to read when coming back to it. */
-function NextActionLine({ ticket }: { ticket: Ticket }) {
-  if (!ticket.next_action) return null;
+function preferredScrollBehavior(): ScrollBehavior {
+  if (typeof window !== "undefined" && window.matchMedia("(prefers-reduced-motion: reduce)").matches) {
+    return "auto";
+  }
+  return "smooth";
+}
+
+/** Compact subtask progress + next open item under a ticket title. */
+function SubtasksLine({ ticket }: { ticket: Ticket }) {
+  const subtasks = ticket.subtasks ?? [];
+  if (subtasks.length === 0) {
+    if (!ticket.next_action) return null;
+    return (
+      <p className="flex items-start gap-1.5 text-[13px] text-foreground">
+        <ListChecks size={14} className="shrink-0 mt-0.5 text-primary" aria-hidden="true" />
+        <span className="leading-snug">{ticket.next_action}</span>
+      </p>
+    );
+  }
+  const doneCount = subtasks.filter((s) => s.done).length;
+  const nextOpen = subtasks.find((s) => !s.done);
   return (
     <p className="flex items-start gap-1.5 text-[13px] text-foreground">
-      <ArrowRight size={14} className="shrink-0 mt-0.5 text-primary" aria-hidden="true" />
-      <span className="leading-snug">{ticket.next_action}</span>
+      <ListChecks size={14} className="shrink-0 mt-0.5 text-primary" aria-hidden="true" />
+      <span className="leading-snug">
+        <span className="font-mono text-[12px] font-semibold text-primary tabular-nums">
+          {doneCount}/{subtasks.length}
+        </span>{" "}
+        {nextOpen ? nextOpen.title : "Semua sub-task selesai"}
+      </span>
     </p>
   );
 }
 
-/** Nunggu Orang: what, since when, and when to chase. */
+/** Waiting / On Hold: what, since when, and when to chase. */
 function WaitingLine({ ticket }: { ticket: Ticket }) {
   const since = ticket.waiting_since ? formatRelativeTime(ticket.waiting_since).toLowerCase() : null;
+  const fallbackLabel = ticket.status === "on_hold" ? "Menunggu pihak lain" : "Nunggu balasan pelapor";
+  const prefix = ticket.status === "on_hold" ? "On Hold" : "Pelapor";
   return (
     <p className="flex items-start gap-1.5 text-[13px] text-foreground">
       <Hourglass size={14} className="shrink-0 mt-0.5 text-warning-foreground" aria-hidden="true" />
       <span className="leading-snug">
-        {ticket.waiting_for ? `Nunggu: ${ticket.waiting_for}` : "Nunggu balasan"}
+        {ticket.waiting_for ? `${prefix}: ${ticket.waiting_for}` : fallbackLabel}
         <span className="text-muted-foreground">
           {since && ` · sejak ${since}`}
           {ticket.follow_up_at && ` · follow-up ${formatDateTimeId(ticket.follow_up_at)}`}
@@ -91,19 +131,31 @@ export function DashboardPage() {
   const [doneTickets, setDoneTickets] = useState<Ticket[]>([]);
   const [snoozedTickets, setSnoozedTickets] = useState<Ticket[]>([]);
   const [searchResults, setSearchResults] = useState<Ticket[] | null>(null);
+  const [searchLoading, setSearchLoading] = useState(false);
+  const [searchError, setSearchError] = useState<string | null>(null);
+  const [searchRetryTick, setSearchRetryTick] = useState(0);
   const [loading, setLoading] = useState(true);
+  const [loadError, setLoadError] = useState<string | null>(null);
+  const [hasLoadedOnce, setHasLoadedOnce] = useState(false);
   const [dataVersion, setDataVersion] = useState(0);
 
   const [activeBucket, setActiveBucket] = useState<BucketFilter>("all");
+  const [view, setView] = useState<DashboardView>("radar");
   const [activeTab, setActiveTab] = useState<TriageTab>("antre");
   const [searchQuery, setSearchQuery] = useState("");
   const [quickCaptureOpen, setQuickCaptureOpen] = useState(false);
+  const [settingsOpen, setSettingsOpen] = useState(false);
+  const [settingsTab, setSettingsTab] = useState<SettingsTab>("general");
   const [detailCode, setDetailCode] = useState<string | null>(null);
   const [swapRequest, setSwapRequest] = useState<FocusSwapRequest | null>(null);
-  const [waitingTicket, setWaitingTicket] = useState<Ticket | null>(null);
+  const [waitingRequest, setWaitingRequest] = useState<{
+    ticket: Ticket;
+    initialStatus?: WaitingStatus;
+  } | null>(null);
 
   const searchInputRef = useRef<HTMLInputElement>(null);
   const triageRef = useRef<HTMLElement>(null);
+  const tabRefs = useRef<Partial<Record<TriageTab, HTMLButtonElement | null>>>({});
   const firstFetchDoneRef = useRef(false);
 
   const closeDetail = useCallback(() => setDetailCode(null), []);
@@ -116,11 +168,12 @@ export function DashboardPage() {
     refreshInFlightRef.current = true;
     const isFirst = !firstFetchDoneRef.current;
     firstFetchDoneRef.current = true;
+    if (!background) setLoadError(null);
     try {
       const [brief, activeRes, doneRes, snoozedRes] = await Promise.all([
         api.owner.getCatchup(isFirst),
         api.owner.listTickets({
-          statuses: ["inbox", "queued", "in_progress", "waiting_on_them"],
+          statuses: ["inbox", "queued", "in_progress", "waiting_on_them", "on_hold"],
           snoozed: "exclude",
           limit: 200,
         }),
@@ -136,6 +189,8 @@ export function DashboardPage() {
       setTickets(activeRes.tickets);
       setDoneTickets(doneRes.tickets);
       setSnoozedTickets(snoozedRes.tickets);
+      setHasLoadedOnce(true);
+      setLoadError(null);
       setDataVersion((v) => v + 1);
     } catch (err) {
       if (err instanceof ApiError && err.status === 401) {
@@ -143,7 +198,9 @@ export function DashboardPage() {
         return;
       }
       if (!background) {
-        showToast(err instanceof ApiError ? err.message : "Gagal memuat data.");
+        const msg = err instanceof ApiError ? err.message : "Gagal memuat data.";
+        setLoadError(msg);
+        showToast(msg);
       }
     } finally {
       refreshInFlightRef.current = false;
@@ -218,6 +275,11 @@ export function DashboardPage() {
     navigate("/login", { replace: true });
   }
 
+  function openSettings(tab: SettingsTab = "general") {
+    setSettingsTab(tab);
+    setSettingsOpen(true);
+  }
+
   function copyPublicFormUrl() {
     const url = `${window.location.origin}/submit`;
     navigator.clipboard?.writeText(url).catch(() => {});
@@ -229,9 +291,13 @@ export function DashboardPage() {
     const q = searchQuery.trim();
     if (!q) {
       setSearchResults(null);
+      setSearchLoading(false);
+      setSearchError(null);
       return;
     }
     let cancelled = false;
+    setSearchLoading(true);
+    setSearchError(null);
     const timer = window.setTimeout(() => {
       api.owner
         .listTickets({
@@ -242,17 +308,27 @@ export function DashboardPage() {
           limit: 50,
         })
         .then((res) => {
-          if (!cancelled) setSearchResults(res.tickets);
+          if (!cancelled) {
+            setSearchResults(res.tickets);
+            setSearchError(null);
+          }
         })
         .catch((err) => {
-          if (!cancelled) showToast(err instanceof ApiError ? err.message : "Pencarian gagal.");
+          if (!cancelled) {
+            const msg = err instanceof ApiError ? err.message : "Pencarian gagal.";
+            setSearchError(msg);
+            showToast(msg);
+          }
+        })
+        .finally(() => {
+          if (!cancelled) setSearchLoading(false);
         });
     }, 250);
     return () => {
       cancelled = true;
       window.clearTimeout(timer);
     };
-  }, [searchQuery, activeBucket, dataVersion, showToast]);
+  }, [searchQuery, activeBucket, dataVersion, searchRetryTick, showToast]);
 
   /**
    * One-click actions from cards and rows. The toast offers "Batalkan" which restores the previous state.
@@ -296,9 +372,32 @@ export function DashboardPage() {
   }
 
   function goToAntre() {
+    setView("radar");
     setSearchQuery("");
     setActiveTab("antre");
-    triageRef.current?.scrollIntoView({ behavior: "smooth", block: "start" });
+    triageRef.current?.scrollIntoView({ behavior: preferredScrollBehavior(), block: "start" });
+  }
+
+  function handleKanbanMove(ticket: Ticket, targetColumn: KanbanColumnId) {
+    if (targetColumn === "waiting_on_them" || targetColumn === "on_hold") {
+      setWaitingRequest({ ticket, initialStatus: targetColumn });
+      return;
+    }
+    if (targetColumn === "antre") {
+      void quickPatch(ticket, { status: "queued" }, `${ticket.ticket_code} pindah ke Antre.`);
+      return;
+    }
+    if (targetColumn === "in_progress") {
+      void quickPatch(
+        ticket,
+        { status: "in_progress", snoozed_until: null },
+        `${ticket.ticket_code} masuk Fokus Hari Ini.`
+      );
+      return;
+    }
+    if (targetColumn === "done") {
+      void quickPatch(ticket, { status: "done" }, `${ticket.ticket_code} selesai!`);
+    }
   }
 
   const matchesBucket = useCallback(
@@ -332,6 +431,7 @@ export function DashboardPage() {
     () => ({
       antre: antreItems.length,
       waiting_on_them: filteredActive.filter((t) => t.status === "waiting_on_them").length,
+      on_hold: filteredActive.filter((t) => t.status === "on_hold").length,
       done: filteredDone.length,
       snoozed: filteredSnoozed.length,
     }),
@@ -394,12 +494,12 @@ export function DashboardPage() {
   return (
     <div className="min-h-screen flex flex-col md:flex-row bg-background text-foreground pb-24 md:pb-0">
       {/* MOBILE STICKY NAVBAR (< md) */}
-      <header className="md:hidden sticky top-0 z-30 flex items-center justify-between px-4 py-2.5 bg-card border-b border-border">
-        <div className="flex items-center gap-2.5">
+      <header className="md:hidden sticky top-0 z-30 flex items-center justify-between gap-2 px-4 py-2 bg-card border-b border-border">
+        <div className="flex items-center gap-2.5 min-w-0">
           <BrandMark size="sm" ringColor="border-card" />
-          <div className="flex flex-col">
-            <span className="text-[13px] font-semibold leading-tight">Opty Radar</span>
-            <span className="font-mono text-[11px] text-muted-foreground">
+          <div className="flex flex-col min-w-0">
+            <span className="text-[13px] font-semibold leading-tight truncate">Opty Radar</span>
+            <span className="font-mono text-[11px] text-muted-foreground truncate">
               {catchup?.last_owner_seen_at
                 ? `Cek ${formatRelativeTime(catchup.last_owner_seen_at).toLowerCase()}`
                 : "Siap triage"}
@@ -407,31 +507,44 @@ export function DashboardPage() {
           </div>
         </div>
 
-        <div className="flex items-center gap-1.5">
-          <button
-            type="button"
-            onClick={copyPublicFormUrl}
-            aria-label="Salin link form publik"
-            className="w-9 h-9 rounded-full bg-secondary text-secondary-foreground flex items-center justify-center cursor-pointer"
-          >
-            <Link2 size={17} />
-          </button>
+        <div className="flex items-center gap-1.5 shrink-0">
           <button
             type="button"
             onClick={toggleTheme}
-            aria-label="Ganti tema"
-            className="w-9 h-9 rounded-full bg-secondary text-secondary-foreground flex items-center justify-center cursor-pointer"
+            aria-label="Ganti tema tampilan"
+            className="w-11 h-11 rounded-full bg-secondary text-secondary-foreground hover:bg-accent active:opacity-80 flex items-center justify-center cursor-pointer focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring"
           >
-            {theme === "dark" ? <Sun size={17} /> : <Moon size={17} />}
+            {theme === "dark" ? (
+              <Sun size={18} aria-hidden="true" />
+            ) : (
+              <Moon size={18} aria-hidden="true" />
+            )}
           </button>
-          <button
-            type="button"
-            onClick={handleLogout}
-            aria-label="Keluar"
-            className="w-9 h-9 rounded-full bg-secondary text-secondary-foreground flex items-center justify-center cursor-pointer"
-          >
-            <LogOut size={16} />
-          </button>
+          <DropdownMenu>
+            <DropdownMenuTrigger asChild>
+              <button
+                type="button"
+                aria-label="Menu lainnya"
+                className="w-11 h-11 rounded-full bg-secondary text-secondary-foreground hover:bg-accent active:opacity-80 flex items-center justify-center cursor-pointer focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring"
+              >
+                <MoreVertical size={18} aria-hidden="true" />
+              </button>
+            </DropdownMenuTrigger>
+            <DropdownMenuContent align="end">
+              <DropdownMenuItem onSelect={copyPublicFormUrl}>
+                <Link2 size={15} aria-hidden="true" />
+                Salin Link Form Publik (/submit)
+              </DropdownMenuItem>
+              <DropdownMenuItem onSelect={() => openSettings("general")}>
+                <Settings size={15} aria-hidden="true" />
+                Pengaturan
+              </DropdownMenuItem>
+              <DropdownMenuItem onSelect={handleLogout} destructive>
+                <LogOut size={15} aria-hidden="true" />
+                Keluar
+              </DropdownMenuItem>
+            </DropdownMenuContent>
+          </DropdownMenu>
         </div>
       </header>
 
@@ -446,57 +559,85 @@ export function DashboardPage() {
           <div className="flex flex-col items-center gap-2">
             <button
               type="button"
-              onClick={() => {
-                setActiveBucket("all");
-                setSearchQuery("");
-                setActiveTab("antre");
-                window.scrollTo({ top: 0, behavior: "smooth" });
-              }}
-              title="Radar Utama"
-              aria-label="Radar Utama"
-              className="w-10 h-10 rounded-full bg-primary text-primary-foreground flex items-center justify-center cursor-pointer"
-            >
-              <LayoutDashboard size={19} />
-            </button>
-            <button
-              type="button"
-              onClick={goToAntre}
-              title="Meja Triage"
-              aria-label="Meja Triage"
-              className="w-10 h-10 rounded-full text-rail-foreground/70 hover:text-rail-foreground hover:bg-white/10 flex items-center justify-center transition-colors cursor-pointer"
-            >
-              <ListTodo size={19} />
-            </button>
-            <button
-              type="button"
               onClick={() => setQuickCaptureOpen(true)}
               title="Quick Capture (N)"
               aria-label="Quick Capture"
-              className="w-10 h-10 rounded-full text-rail-foreground/70 hover:text-rail-foreground hover:bg-white/10 flex items-center justify-center transition-colors cursor-pointer"
+              className="w-10 h-10 rounded-full text-rail-foreground/70 hover:text-rail-foreground hover:bg-white/10 flex items-center justify-center transition-colors cursor-pointer focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring"
             >
-              <PlusCircle size={19} />
+              <PlusCircle size={19} aria-hidden="true" />
+            </button>
+            <button
+              type="button"
+              onClick={() => {
+                setView("radar");
+                window.scrollTo({ top: 0, behavior: preferredScrollBehavior() });
+              }}
+              title="Radar Utama"
+              aria-label="Radar Utama"
+              aria-pressed={view === "radar"}
+              className={cn(
+                "w-10 h-10 rounded-full flex items-center justify-center transition-colors cursor-pointer focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring",
+                view === "radar"
+                  ? "bg-primary text-primary-foreground"
+                  : "text-rail-foreground/70 hover:text-rail-foreground hover:bg-white/10"
+              )}
+            >
+              <LayoutDashboard size={19} aria-hidden="true" />
+            </button>
+            <button
+              type="button"
+              onClick={() => {
+                setView("kanban");
+                window.scrollTo({ top: 0, behavior: preferredScrollBehavior() });
+              }}
+              title="Kanban Board"
+              aria-label="Kanban Board"
+              aria-pressed={view === "kanban"}
+              className={cn(
+                "w-10 h-10 rounded-full flex items-center justify-center transition-colors cursor-pointer focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring",
+                view === "kanban"
+                  ? "bg-primary text-primary-foreground"
+                  : "text-rail-foreground/70 hover:text-rail-foreground hover:bg-white/10"
+              )}
+            >
+              <Columns3 size={19} aria-hidden="true" />
             </button>
             <button
               type="button"
               onClick={copyPublicFormUrl}
               title="Salin Link Public Form (/submit)"
               aria-label="Salin Link Public Form"
-              className="w-10 h-10 rounded-full text-rail-foreground/70 hover:text-rail-foreground hover:bg-white/10 flex items-center justify-center transition-colors cursor-pointer"
+              className="w-10 h-10 rounded-full text-rail-foreground/70 hover:text-rail-foreground hover:bg-white/10 flex items-center justify-center transition-colors cursor-pointer focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring"
             >
-              <Link2 size={19} />
+              <Link2 size={19} aria-hidden="true" />
             </button>
           </div>
         </div>
 
-        <button
-          type="button"
-          onClick={toggleTheme}
-          title="Ganti Tema Terang / Gelap"
-          aria-label="Ganti Tema Terang atau Gelap"
-          className="w-10 h-10 rounded-full text-rail-foreground/75 hover:text-rail-foreground hover:bg-white/10 flex items-center justify-center transition-colors cursor-pointer"
-        >
-          {theme === "dark" ? <Sun size={19} /> : <Moon size={19} />}
-        </button>
+        <div className="flex flex-col items-center gap-2">
+          <button
+            type="button"
+            onClick={() => openSettings("general")}
+            title="Pengaturan"
+            aria-label="Pengaturan"
+            className="w-10 h-10 rounded-full text-rail-foreground/75 hover:text-rail-foreground hover:bg-white/10 flex items-center justify-center transition-colors cursor-pointer focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring"
+          >
+            <Settings size={19} aria-hidden="true" />
+          </button>
+          <button
+            type="button"
+            onClick={toggleTheme}
+            title="Ganti Tema Terang / Gelap"
+            aria-label="Ganti Tema Terang atau Gelap"
+            className="w-10 h-10 rounded-full text-rail-foreground/75 hover:text-rail-foreground hover:bg-white/10 flex items-center justify-center transition-colors cursor-pointer focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring"
+          >
+            {theme === "dark" ? (
+              <Sun size={19} aria-hidden="true" />
+            ) : (
+              <Moon size={19} aria-hidden="true" />
+            )}
+          </button>
+        </div>
       </nav>
 
       {/* 2. SIDEBAR KATEGORI & RADAR CEPAT (Desktop >= md) */}
@@ -506,7 +647,7 @@ export function DashboardPage() {
       >
         <div className="flex flex-col gap-8">
           <div>
-            <p className="font-mono text-[12px] text-muted-foreground uppercase tracking-wider mb-2">
+            <p className="text-[12px] font-semibold text-muted-foreground mb-2">
               Kategori
             </p>
             <div className="flex flex-col gap-1">
@@ -535,9 +676,10 @@ export function DashboardPage() {
                 <button
                   key={item.key}
                   type="button"
+                  aria-pressed={activeBucket === item.key}
                   onClick={() => setActiveBucket(item.key)}
                   className={cn(
-                    "flex items-center justify-between px-4 py-2 rounded-full text-[13px] font-semibold transition-colors cursor-pointer",
+                    "flex items-center justify-between px-4 py-2 rounded-full text-[13px] font-semibold transition-colors cursor-pointer focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring",
                     activeBucket === item.key
                       ? "bg-accent text-accent-foreground"
                       : "text-muted-foreground hover:bg-accent hover:text-foreground"
@@ -554,31 +696,58 @@ export function DashboardPage() {
           </div>
 
           <div>
-            <p className="font-mono text-[12px] text-muted-foreground uppercase tracking-wider mb-2">
+            <p className="text-[12px] font-semibold text-muted-foreground mb-2">
               Radar Cepat
             </p>
             <div className="flex flex-col gap-1">
               <button
                 type="button"
-                onClick={() => setActiveTab("waiting_on_them")}
+                aria-pressed={view === "radar" && activeTab === "waiting_on_them"}
+                onClick={() => {
+                  setView("radar");
+                  setActiveTab("waiting_on_them");
+                }}
                 className={cn(
-                  "flex items-center justify-between px-4 py-2 rounded-full text-[13px] font-semibold transition-colors cursor-pointer",
-                  activeTab === "waiting_on_them"
+                  "flex items-center justify-between px-4 py-2 rounded-full text-[13px] font-semibold transition-colors cursor-pointer focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring",
+                  view === "radar" && activeTab === "waiting_on_them"
                     ? "bg-accent text-accent-foreground"
                     : "text-muted-foreground hover:bg-accent hover:text-foreground"
                 )}
               >
-                <span>Nunggu Orang</span>
+                <span>Menunggu Pelapor</span>
                 <span className="font-mono text-[12px] px-1.5 py-0.5 rounded-full bg-warning text-warning-foreground tabular-nums">
                   {tabCounts.waiting_on_them}
                 </span>
               </button>
               <button
                 type="button"
-                onClick={() => setActiveTab("snoozed")}
+                aria-pressed={view === "radar" && activeTab === "on_hold"}
+                onClick={() => {
+                  setView("radar");
+                  setActiveTab("on_hold");
+                }}
                 className={cn(
-                  "flex items-center justify-between px-4 py-2 rounded-full text-[13px] font-semibold transition-colors cursor-pointer",
-                  activeTab === "snoozed"
+                  "flex items-center justify-between px-4 py-2 rounded-full text-[13px] font-semibold transition-colors cursor-pointer focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring",
+                  view === "radar" && activeTab === "on_hold"
+                    ? "bg-accent text-accent-foreground"
+                    : "text-muted-foreground hover:bg-accent hover:text-foreground"
+                )}
+              >
+                <span>On Hold</span>
+                <span className="font-mono text-[12px] px-1.5 py-0.5 rounded-full bg-highlight-soft text-highlight-soft-foreground tabular-nums">
+                  {tabCounts.on_hold}
+                </span>
+              </button>
+              <button
+                type="button"
+                aria-pressed={view === "radar" && activeTab === "snoozed"}
+                onClick={() => {
+                  setView("radar");
+                  setActiveTab("snoozed");
+                }}
+                className={cn(
+                  "flex items-center justify-between px-4 py-2 rounded-full text-[13px] font-semibold transition-colors cursor-pointer focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring",
+                  view === "radar" && activeTab === "snoozed"
                     ? "bg-accent text-accent-foreground"
                     : "text-muted-foreground hover:bg-accent hover:text-foreground"
                 )}
@@ -592,7 +761,7 @@ export function DashboardPage() {
           </div>
 
           {/* Agent-Agnostic MCP Status Card */}
-          <div className="p-4 rounded-2xl bg-surface border border-border flex flex-col gap-1">
+          <div className="p-4 rounded-2xl bg-surface border border-border flex flex-col gap-1.5">
             <div className="flex items-center gap-1.5">
               <span className="w-2 h-2 rounded-full bg-brand" aria-hidden="true" />
               <span className="font-mono text-[12px] font-semibold text-foreground">
@@ -605,6 +774,13 @@ export function DashboardPage() {
                 ? ` · Terakhir: ${catchup.last_mcp_agent.name} (${formatRelativeTime(catchup.last_mcp_agent.seen_at).toLowerCase()})`
                 : " · Siap dihubungkan ke AI Agent"}
             </p>
+            <button
+              type="button"
+              onClick={() => openSettings("mcp")}
+              className="self-start text-[12px] font-semibold text-primary hover:underline cursor-pointer focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring rounded-sm"
+            >
+              Kelola token &amp; URL
+            </button>
           </div>
         </div>
 
@@ -613,7 +789,7 @@ export function DashboardPage() {
           <button
             type="button"
             onClick={handleLogout}
-            className="inline-flex items-center gap-1 text-[12px] font-semibold text-muted-foreground hover:text-foreground cursor-pointer"
+            className="inline-flex items-center gap-1 rounded-full px-2 py-1 text-[12px] font-semibold text-muted-foreground hover:text-foreground cursor-pointer focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring"
           >
             <LogOut size={15} aria-hidden="true" />
             <span>Keluar</span>
@@ -623,43 +799,59 @@ export function DashboardPage() {
 
       {/* 3. MAIN CANVAS */}
       <main className="flex-1 min-w-0 p-4 md:p-8">
-        <div className="max-w-5xl mx-auto flex flex-col gap-7">
+        <div
+          className={cn(
+            "mx-auto flex flex-col gap-7",
+            view === "kanban" ? "max-w-[1440px]" : "max-w-5xl"
+          )}
+        >
           {/* TOP HEADER + SEARCH + QUICK CAPTURE */}
           <header className="flex flex-col lg:flex-row lg:items-center lg:justify-between gap-4">
             <div className="flex flex-col gap-1">
               <h1 className="text-[28px] font-bold tracking-[-0.035em] leading-tight">
-                Selamat datang kembali
+                Radar Tiket
               </h1>
               <p className="text-[13px] text-muted-foreground">
-                {lastCheckedText} · Mode anti-overwhelm aktif
+                {lastCheckedText} ·{" "}
+                {view === "kanban"
+                  ? "Tampilan Kanban Board"
+                  : `${focusItems.length}/${focusLimit} slot fokus · ${antreItems.length} di Antre`}
               </p>
             </div>
 
             <div className="flex flex-wrap items-center gap-2">
-              <div className="relative flex-1 sm:flex-initial sm:w-72">
-                <Search
-                  size={16}
-                  className="text-muted-foreground absolute left-3.5 top-1/2 -translate-y-1/2 pointer-events-none"
-                  aria-hidden="true"
-                />
-                <input
-                  ref={searchInputRef}
-                  type="search"
-                  value={searchQuery}
-                  onChange={(e) => setSearchQuery(e.target.value)}
-                  onKeyDown={(e) => {
-                    if (e.key === "Escape") {
-                      setSearchQuery("");
-                      e.currentTarget.blur();
-                    }
-                  }}
-                  placeholder="Cari REQ / nama / catatan..."
-                  aria-label="Cari tiket"
-                  className="w-full pl-9 pr-14 py-2 rounded-full bg-card border border-input text-foreground placeholder:text-muted-foreground text-[13px] focus:outline-none focus:ring-2 focus:ring-ring"
-                />
-                <kbd className="hidden sm:inline-flex items-center px-1.5 py-0.5 rounded-sm bg-muted text-muted-foreground font-mono text-[11px] absolute right-2.5 top-1/2 -translate-y-1/2 pointer-events-none">
-                  Ctrl K
-                </kbd>
+              <div className="flex items-center gap-2 flex-1 sm:flex-initial">
+                <label
+                  htmlFor="dashboard-search"
+                  className="text-[12px] font-semibold text-muted-foreground shrink-0"
+                >
+                  Cari
+                </label>
+                <div className="relative flex-1 sm:w-72">
+                  <Search
+                    size={16}
+                    className="text-muted-foreground absolute left-3.5 top-1/2 -translate-y-1/2 pointer-events-none"
+                    aria-hidden="true"
+                  />
+                  <input
+                    id="dashboard-search"
+                    ref={searchInputRef}
+                    type="search"
+                    value={searchQuery}
+                    onChange={(e) => setSearchQuery(e.target.value)}
+                    onKeyDown={(e) => {
+                      if (e.key === "Escape") {
+                        setSearchQuery("");
+                        e.currentTarget.blur();
+                      }
+                    }}
+                    placeholder="Cari REQ / nama / catatan..."
+                    className="w-full min-h-11 md:min-h-0 pl-9 pr-14 py-2 rounded-lg bg-card border border-input text-foreground placeholder:text-muted-foreground text-[13px] focus:outline-none focus:ring-2 focus:ring-ring"
+                  />
+                  <kbd className="hidden sm:inline-flex items-center px-1.5 py-0.5 rounded-sm bg-muted text-muted-foreground font-mono text-[11px] absolute right-2.5 top-1/2 -translate-y-1/2 pointer-events-none">
+                    Ctrl K
+                  </kbd>
+                </div>
               </div>
 
               <Button
@@ -677,48 +869,144 @@ export function DashboardPage() {
             </div>
           </header>
 
-          {/* MOBILE BUCKET PILLS (< md) */}
-          <div className="flex md:hidden items-center gap-2 overflow-x-auto pb-1">
-            {(
-              [
-                {
-                  key: "all" as const,
-                  label: `Semua (${bucketCounts.all})`,
-                },
-                {
-                  key: "kantor" as const,
-                  label: `Kantor (${bucketCounts.kantor})`,
-                },
-                {
-                  key: "personal" as const,
-                  label: `Personal (${bucketCounts.personal})`,
-                },
-              ]
-            ).map((item) => (
+          {/* MOBILE VIEW SWITCHER & BUCKET PILLS (< md) */}
+          <div className="flex md:hidden flex-col gap-2.5">
+            <div
+              className="grid grid-cols-2 rounded-full p-1 bg-secondary"
+              role="group"
+              aria-label="Tampilan dashboard"
+            >
               <button
-                key={item.key}
                 type="button"
-                onClick={() => setActiveBucket(item.key)}
+                aria-pressed={view === "radar"}
+                onClick={() => setView("radar")}
                 className={cn(
-                  "px-4 py-1.5 rounded-full text-[12px] font-semibold shrink-0 cursor-pointer transition-colors",
-                  activeBucket === item.key
-                    ? "bg-foreground text-card"
-                    : "bg-card border border-border text-foreground"
+                  "min-h-11 px-4 py-2 rounded-full text-[13px] font-semibold cursor-pointer transition-colors focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring",
+                  view === "radar" ? "bg-card text-foreground shadow-sm" : "text-muted-foreground"
                 )}
               >
-                {item.label}
+                Radar Utama
               </button>
-            ))}
+              <button
+                type="button"
+                aria-pressed={view === "kanban"}
+                onClick={() => setView("kanban")}
+                className={cn(
+                  "min-h-11 px-4 py-2 rounded-full text-[13px] font-semibold cursor-pointer transition-colors focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring",
+                  view === "kanban" ? "bg-card text-foreground shadow-sm" : "text-muted-foreground"
+                )}
+              >
+                Kanban Board
+              </button>
+            </div>
+
+            <div className="flex items-center gap-2 overflow-x-auto pb-1" role="group" aria-label="Filter kategori">
+              {(
+                [
+                  {
+                    key: "all" as const,
+                    label: `Semua (${bucketCounts.all})`,
+                  },
+                  {
+                    key: "kantor" as const,
+                    label: `Kantor (${bucketCounts.kantor})`,
+                  },
+                  {
+                    key: "personal" as const,
+                    label: `Personal (${bucketCounts.personal})`,
+                  },
+                ]
+              ).map((item) => (
+                <button
+                  key={item.key}
+                  type="button"
+                  aria-pressed={activeBucket === item.key}
+                  onClick={() => setActiveBucket(item.key)}
+                  className={cn(
+                    "min-h-11 px-4 py-2 rounded-full text-[12px] font-semibold shrink-0 cursor-pointer transition-colors active:opacity-80 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring",
+                    activeBucket === item.key
+                      ? "bg-foreground text-card"
+                      : "bg-card border border-border text-foreground"
+                  )}
+                >
+                  {item.label}
+                </button>
+              ))}
+            </div>
           </div>
 
-          {/* AFTER-HYPERFOCUS CATCH-UP BANNER */}
-          {hasAlerts ? (
+          {loadError && (
+            <Alert variant="destructive" className="justify-between flex-wrap gap-3">
+              <div className="flex items-center gap-2.5">
+                <AlertCircle size={18} className="shrink-0" aria-hidden="true" />
+                <span className="text-[13px] font-medium">
+                  Gagal memuat data radar: {loadError}
+                </span>
+              </div>
+              <Button type="button" variant="secondary" size="sm" onClick={() => refreshData(false)}>
+                Coba Lagi
+              </Button>
+            </Alert>
+          )}
+
+          {view === "kanban" ? (
+            <section aria-label="Kanban Board" className="flex flex-col gap-4">
+              <div className="flex flex-wrap items-center justify-between gap-2">
+                <div className="flex items-center gap-2.5">
+                  <h2 className="text-[16px] font-semibold tracking-[-0.015em]">
+                    {isSearching
+                      ? `Hasil pencarian di Board (${searchResults.length})`
+                      : `Kanban Board${bucketSuffix}`}
+                  </h2>
+                  <span className="hidden sm:inline text-[12px] text-muted-foreground">
+                    · Seret kartu antar kolom untuk ubah status
+                  </span>
+                </div>
+                {isSearching && (
+                  <button
+                    type="button"
+                    onClick={() => setSearchQuery("")}
+                    className="min-h-11 md:min-h-0 inline-flex items-center text-[13px] font-semibold text-primary hover:underline cursor-pointer rounded-lg px-1 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring"
+                  >
+                    Hapus pencarian
+                  </button>
+                )}
+              </div>
+
+              {loading ? (
+                <div className="grid grid-cols-1 md:grid-cols-2 lg:grid-cols-5 gap-4" aria-busy="true">
+                  <span className="sr-only">Memuat Kanban Board...</span>
+                  {[1, 2, 3, 4, 5].map((i) => (
+                    <div key={i} className="h-64 rounded-2xl bg-card border border-border animate-pulse" />
+                  ))}
+                </div>
+              ) : (
+                <KanbanBoard
+                  tickets={
+                    isSearching ? searchResults : [...filteredActive, ...filteredDone]
+                  }
+                  totalFocusCount={focusItems.length}
+                  focusLimit={focusLimit}
+                  isSearching={isSearching}
+                  onOpenTicket={setDetailCode}
+                  onMoveTicket={handleKanbanMove}
+                />
+              )}
+            </section>
+          ) : (
+            <>
+              {/* AFTER-HYPERFOCUS CATCH-UP BANNER */}
+          {loading || (loadError && !hasLoadedOnce) ? null : hasAlerts ? (
             <Alert
               variant="highlight"
               className="flex-col sm:flex-row sm:items-center justify-between px-6 py-4"
             >
               <div className="flex items-start sm:items-center gap-3">
-                <Radar size={20} className="shrink-0 mt-0.5 sm:mt-0 text-highlight" />
+                <Radar
+                  size={20}
+                  className="shrink-0 mt-0.5 sm:mt-0 text-highlight-soft-foreground"
+                  aria-hidden="true"
+                />
                 <p className="text-[14px]">
                   <strong className="font-semibold">Catch-Up Radar{bucketSuffix}:</strong>{" "}
                   <span className="font-mono font-semibold tabular-nums">{radar.newCount}</span>{" "}
@@ -738,10 +1026,16 @@ export function DashboardPage() {
                         type="button"
                         onClick={() => {
                           setSearchQuery("");
-                          setActiveTab("waiting_on_them");
-                          triageRef.current?.scrollIntoView({ behavior: "smooth", block: "start" });
+                          const hasCustomerFollowUp = filteredActive.some(
+                            (t) => t.status === "waiting_on_them" && isFollowUpDue(t)
+                          );
+                          setActiveTab(hasCustomerFollowUp ? "waiting_on_them" : "on_hold");
+                          triageRef.current?.scrollIntoView({
+                            behavior: preferredScrollBehavior(),
+                            block: "start",
+                          });
                         }}
-                        className="underline underline-offset-2 cursor-pointer"
+                        className="min-h-11 md:min-h-0 inline-flex items-center underline underline-offset-2 cursor-pointer rounded focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring"
                       >
                         <span className="font-mono font-semibold tabular-nums">
                           {radar.followUpCount}
@@ -766,7 +1060,7 @@ export function DashboardPage() {
           ) : (
             <Alert variant="soft" className="px-6 py-3.5 justify-between">
               <div className="flex items-center gap-3">
-                <CheckCircle2 size={19} className="shrink-0" />
+                <CheckCircle2 size={19} className="shrink-0" aria-hidden="true" />
                 <p className="text-[14px]">
                   <strong>Radar Aman:</strong> Tidak ada tiket baru menumpuk atau tiket yang mulai dingin.
                 </p>
@@ -791,7 +1085,8 @@ export function DashboardPage() {
             </div>
 
             {loading ? (
-              <div className="grid grid-cols-1 md:grid-cols-3 gap-4">
+              <div className="grid grid-cols-1 md:grid-cols-3 gap-4" aria-busy="true">
+                <span className="sr-only">Memuat kartu fokus hari ini...</span>
                 {[1, 2, 3].map((i) => (
                   <div key={i} className="h-44 rounded-2xl bg-card border border-border animate-pulse" />
                 ))}
@@ -803,42 +1098,45 @@ export function DashboardPage() {
                   return (
                     <article
                       key={t.id}
-                      onClick={() => setDetailCode(t.ticket_code)}
-                      className="bg-card text-foreground border border-border rounded-2xl p-5 flex flex-col justify-between gap-4 shadow-panel cursor-pointer hover:border-primary transition-colors"
+                      className="bg-card text-foreground border border-border rounded-2xl p-5 flex flex-col justify-between gap-4 shadow-panel hover:border-primary transition-colors"
                     >
-                      <header className="flex flex-col gap-1.5">
-                        <div className="flex items-center justify-between gap-2">
-                          <span className="font-mono text-[13px] font-semibold text-primary tabular-nums">
-                            {t.ticket_code}
-                          </span>
-                          <Badge variant="secondary">
-                            {t.bucket === "kantor" ? "Kantor" : "Personal"}
-                          </Badge>
-                        </div>
-                        <h3 className="text-[15px] font-semibold leading-snug tracking-[-0.01em]">
-                          {t.title}
-                        </h3>
-                        <NextActionLine ticket={t} />
-                      </header>
-
-                      <div className="flex flex-wrap items-center gap-1.5 text-[12px] text-muted-foreground">
-                        <span>{t.requester_name || "Diri Sendiri"}</span>
-                        <span>·</span>
-                        <span className={cn(isOverdue && "text-destructive font-semibold")}>
-                          {t.due_at
-                            ? `Due ${formatRelativeTime(t.due_at)}`
-                            : formatRelativeTime(t.created_at)}
-                        </span>
-                        <span>·</span>
-                        <span className="font-mono">
-                          {formatSourceLabel(t.source, t.metadata)}
-                        </span>
-                      </div>
-
-                      <footer
-                        className="flex items-center gap-2 pt-3 border-t border-border"
-                        onClick={(e) => e.stopPropagation()}
+                      <button
+                        type="button"
+                        onClick={() => setDetailCode(t.ticket_code)}
+                        aria-label={`Buka detail ${t.ticket_code}: ${t.title}`}
+                        className="flex-1 text-left flex flex-col justify-between gap-4 rounded-xl cursor-pointer focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring"
                       >
+                        <header className="flex flex-col gap-1.5 w-full">
+                          <div className="flex items-center justify-between gap-2">
+                            <span className="font-mono text-[13px] font-semibold text-primary tabular-nums">
+                              {t.ticket_code}
+                            </span>
+                            <Badge variant="secondary">
+                              {t.bucket === "kantor" ? "Kantor" : "Personal"}
+                            </Badge>
+                          </div>
+                          <h3 className="text-[15px] font-semibold leading-snug tracking-[-0.01em]">
+                            {t.title}
+                          </h3>
+                          <SubtasksLine ticket={t} />
+                        </header>
+
+                        <div className="flex flex-wrap items-center gap-1.5 text-[12px] text-muted-foreground">
+                          <span>{t.requester_name || "Diri Sendiri"}</span>
+                          <span>·</span>
+                          <span className={cn(isOverdue && "text-destructive font-semibold")}>
+                            {t.due_at
+                              ? `Due ${formatRelativeTime(t.due_at)}`
+                              : formatRelativeTime(t.created_at)}
+                          </span>
+                          <span>·</span>
+                          <span className="font-mono">
+                            {formatSourceLabel(t.source, t.metadata)}
+                          </span>
+                        </div>
+                      </button>
+
+                      <footer className="flex flex-wrap items-center gap-2 pt-3 border-t border-border">
                         <Button
                           type="button"
                           variant="primary"
@@ -857,7 +1155,7 @@ export function DashboardPage() {
                           type="button"
                           variant="secondary"
                           size="sm"
-                          onClick={() => setWaitingTicket(t)}
+                          onClick={() => setWaitingRequest({ ticket: t })}
                         >
                           Nunggu
                         </Button>
@@ -886,7 +1184,7 @@ export function DashboardPage() {
                     key={`slot-${i}`}
                     type="button"
                     onClick={goToAntre}
-                    className="min-h-[168px] rounded-2xl border-2 border-dashed border-border p-5 flex flex-col items-center justify-center gap-1 text-muted-foreground hover:border-primary hover:text-foreground transition-colors cursor-pointer"
+                    className="min-h-[168px] rounded-2xl border-2 border-dashed border-border p-5 flex flex-col items-center justify-center gap-1 text-muted-foreground hover:border-primary hover:text-foreground transition-colors cursor-pointer focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring"
                   >
                     <PlusCircle size={24} aria-hidden="true" />
                     <span className="text-[13px] font-semibold">Slot kosong</span>
@@ -911,7 +1209,7 @@ export function DashboardPage() {
                 <button
                   type="button"
                   onClick={() => setSearchQuery("")}
-                  className="text-[13px] font-semibold text-primary hover:underline cursor-pointer"
+                  className="min-h-11 md:min-h-0 inline-flex items-center text-[13px] font-semibold text-primary hover:underline cursor-pointer rounded-lg px-1 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring"
                 >
                   Hapus pencarian
                 </button>
@@ -929,237 +1227,287 @@ export function DashboardPage() {
                   snoozed, dan arsip.
                 </p>
               )}
-              <div
-                role="tablist"
-                aria-label="Status Tiket"
-                className={cn(
-                  "flex items-center gap-5 border-b border-border overflow-x-auto",
-                  isSearching && "hidden"
-                )}
-              >
-                {(
-                  [
-                    { key: "antre" as const, label: "Antre", badge: "secondary" as const },
-                    {
-                      key: "waiting_on_them" as const,
-                      label: "Nunggu Orang",
-                      badge: "warning" as const,
-                    },
-                    {
-                      key: "done" as const,
-                      label: `Selesai (${DONE_TAB_DAYS} hari)`,
-                      badge: "soft" as const,
-                    },
-                    ...(tabCounts.snoozed > 0 || activeTab === "snoozed"
-                      ? [{ key: "snoozed" as const, label: "Snoozed", badge: "secondary" as const }]
-                      : []),
-                  ]
-                ).map((tab) => {
-                  const selected = activeTab === tab.key;
-                  return (
-                    <button
-                      key={tab.key}
-                      role="tab"
-                      aria-selected={selected}
-                      onClick={() => setActiveTab(tab.key)}
-                      className={cn(
-                        "inline-flex items-center gap-2 pb-2.5 border-b-2 text-[13px] font-semibold shrink-0 cursor-pointer transition-colors",
-                        selected
-                          ? "border-primary text-foreground"
-                          : "border-transparent text-muted-foreground hover:text-foreground"
-                      )}
-                    >
-                      <span>{tab.label}</span>
-                      <Badge variant={tab.badge} className="px-1.5 py-0 font-mono">
-                        {tabCounts[tab.key]}
-                      </Badge>
-                    </button>
-                  );
-                })}
-              </div>
+              {(() => {
+                const tabs: Array<{
+                  key: TriageTab;
+                  label: string;
+                  badge: "secondary" | "warning" | "highlight-soft" | "soft";
+                }> = [
+                  { key: "antre", label: "Antre", badge: "secondary" },
+                  { key: "waiting_on_them", label: "Menunggu Pelapor", badge: "warning" },
+                  { key: "on_hold", label: "On Hold", badge: "highlight-soft" },
+                  { key: "done", label: `Selesai (${DONE_TAB_DAYS} hari)`, badge: "soft" },
+                  ...(tabCounts.snoozed > 0 || activeTab === "snoozed"
+                    ? [{ key: "snoozed" as const, label: "Snoozed", badge: "secondary" as const }]
+                    : []),
+                ];
 
-              {listItems.length === 0 ? (
-                <div className="bg-card border border-border rounded-2xl p-8 text-center">
-                  <p className="text-[14px] text-muted-foreground">
-                    {isSearching
-                      ? "Tidak ada tiket yang cocok."
-                      : "Tidak ada tiket di tab ini. Pikiran aman."}
-                  </p>
-                </div>
-              ) : (
-                <div className="flex flex-col gap-2.5">
-                  {listItems.map((t) => {
-                    const stale = isTicketStale(t);
-                    const isNew = t.status === "inbox";
-                    const isClosed = t.status === "done" || t.status === "archived";
-                    const isSnoozed = Boolean(
-                      t.snoozed_until && new Date(t.snoozed_until).getTime() > Date.now()
-                    );
-                    const isOverdue = Boolean(
-                      t.due_at &&
-                        new Date(t.due_at).getTime() < Date.now() &&
-                        t.status !== "done"
-                    );
+                function handleTabKeyDown(e: ReactKeyboardEvent<HTMLButtonElement>, idx: number) {
+                  let nextIdx: number | null = null;
+                  if (e.key === "ArrowRight") nextIdx = (idx + 1) % tabs.length;
+                  else if (e.key === "ArrowLeft") nextIdx = (idx - 1 + tabs.length) % tabs.length;
+                  else if (e.key === "Home") nextIdx = 0;
+                  else if (e.key === "End") nextIdx = tabs.length - 1;
+                  if (nextIdx === null) return;
+                  e.preventDefault();
+                  const nextKey = tabs[nextIdx].key;
+                  setActiveTab(nextKey);
+                  tabRefs.current[nextKey]?.focus();
+                }
 
-                    return (
-                      <div
-                        key={t.id}
-                        role="button"
-                        tabIndex={0}
-                        onClick={() => setDetailCode(t.ticket_code)}
-                        onKeyDown={(e) => {
-                          if (e.key === "Enter" || e.key === " ") {
-                            e.preventDefault();
-                            setDetailCode(t.ticket_code);
-                          }
-                        }}
-                        className="bg-card border border-border rounded-2xl px-5 py-4 flex flex-col lg:flex-row lg:items-center justify-between gap-3 hover:border-primary transition-colors cursor-pointer"
-                      >
-                        <div className="flex flex-col gap-1 min-w-0">
-                          <div className="flex flex-wrap items-center gap-2">
-                            <span className="font-mono text-[13px] font-semibold text-foreground tabular-nums">
-                              {t.ticket_code}
-                            </span>
-                            {isNew && (
-                              <Badge variant="highlight">
-                                <span
-                                  className="w-1.5 h-1.5 rounded-full bg-current"
-                                  aria-hidden="true"
-                                />
-                                Baru
-                              </Badge>
-                            )}
-                            {isSearching && (
-                              <Badge variant="outline">{STATUS_LABEL[t.status]}</Badge>
-                            )}
-                            <Badge variant="secondary">
-                              {t.bucket === "kantor" ? "Kantor" : "Personal"}
-                            </Badge>
-                            {isSnoozed ? (
-                              <Badge variant="warning">
-                                Snoozed s/d {formatDateTimeId(t.snoozed_until)}
-                              </Badge>
-                            ) : isFollowUpDue(t) ? (
-                              <Badge variant="highlight">
-                                <span
-                                  className="w-1.5 h-1.5 rounded-full bg-current"
-                                  aria-hidden="true"
-                                />
-                                Saatnya follow-up
-                              </Badge>
-                            ) : isOverdue && !isClosed ? (
-                              <Badge variant="destructive">Overdue</Badge>
-                            ) : stale ? (
-                              <Badge variant="highlight-soft">
-                                <span
-                                  className="w-1.5 h-1.5 rounded-full bg-highlight"
-                                  aria-hidden="true"
-                                />
-                                Dingin {getStaleDays(t.last_touched_at)} hari
-                              </Badge>
-                            ) : (
-                              <span className="text-[12px] text-muted-foreground">
-                                {formatRelativeTime(t.created_at)}
-                              </span>
-                            )}
-                            <Badge variant="outline" className="font-mono">
-                              {formatSourceLabel(t.source, t.metadata)}
-                            </Badge>
-                          </div>
-
-                          <h3 className="text-[15px] font-semibold leading-snug">{t.title}</h3>
-                          {t.status === "waiting_on_them" ? (
-                            <WaitingLine ticket={t} />
-                          ) : (
-                            <NextActionLine ticket={t} />
+                return (
+                  <div
+                    role="tablist"
+                    aria-label="Status Tiket"
+                    className={cn(
+                      "flex items-center gap-5 border-b border-border overflow-x-auto",
+                      isSearching && "hidden"
+                    )}
+                  >
+                    {tabs.map((tab, idx) => {
+                      const selected = activeTab === tab.key;
+                      return (
+                        <button
+                          key={tab.key}
+                          ref={(el) => {
+                            tabRefs.current[tab.key] = el;
+                          }}
+                          id={`triage-tab-${tab.key}`}
+                          type="button"
+                          role="tab"
+                          aria-selected={selected}
+                          aria-controls="triage-tabpanel"
+                          tabIndex={selected ? 0 : -1}
+                          onClick={() => setActiveTab(tab.key)}
+                          onKeyDown={(e) => handleTabKeyDown(e, idx)}
+                          className={cn(
+                            "inline-flex items-center gap-2 min-h-11 md:min-h-0 pb-2.5 pt-1 md:pt-0 border-b-2 text-[13px] font-semibold shrink-0 cursor-pointer transition-colors focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring",
+                            selected
+                              ? "border-primary text-foreground"
+                              : "border-transparent text-muted-foreground hover:text-foreground"
                           )}
-                          <p className="text-[13px] text-muted-foreground">
-                            {t.requester_name || "Diri Sendiri"}
-                          </p>
-                        </div>
-
-                        <div
-                          className="flex flex-wrap items-center gap-1.5 shrink-0"
-                          onClick={(e) => e.stopPropagation()}
                         >
-                          {!isClosed && t.status !== "in_progress" && (
-                            <Button
-                              type="button"
-                              variant="primary"
-                              size="sm"
-                              onClick={() =>
-                                quickPatch(
-                                  t,
-                                  { status: "in_progress", snoozed_until: null },
-                                  `${t.ticket_code} masuk Fokus Hari Ini.`
-                                )
-                              }
-                            >
-                              Fokus
-                            </Button>
-                          )}
-                          {(isAntre(t.status) || t.status === "in_progress") && (
-                            <Button
-                              type="button"
-                              variant="secondary"
-                              size="sm"
-                              onClick={() => setWaitingTicket(t)}
-                            >
-                              Nunggu
-                            </Button>
-                          )}
-                          {(t.status === "waiting_on_them" || isClosed) && (
-                            <Button
-                              type="button"
-                              variant="secondary"
-                              size="sm"
-                              onClick={() =>
-                                quickPatch(
-                                  t,
-                                  { status: "queued" },
-                                  isClosed
-                                    ? `${t.ticket_code} dibuka lagi di Antre.`
-                                    : `${t.ticket_code} kembali ke Antre.`
-                                )
-                              }
-                            >
-                              {t.status === "archived"
-                                ? "Pulihkan"
-                                : t.status === "done"
-                                  ? "Buka Lagi"
-                                  : "Ke Antre"}
-                            </Button>
-                          )}
-                          {!isClosed && (
-                            <SnoozeMenu
-                              isSnoozed={isSnoozed}
-                              onSnooze={(snoozedUntil) =>
-                                quickPatch(
-                                  t,
-                                  { snoozed_until: snoozedUntil },
-                                  snoozedUntil
-                                    ? `${t.ticket_code} di-snooze.`
-                                    : `${t.ticket_code} diaktifkan kembali.`
-                                )
-                              }
-                            />
-                          )}
-                          <Button
+                          <span>{tab.label}</span>
+                          <Badge variant={tab.badge} className="px-1.5 py-0 font-mono">
+                            {tabCounts[tab.key]}
+                          </Badge>
+                        </button>
+                      );
+                    })}
+                  </div>
+                );
+              })()}
+
+              <div
+                role={!isSearching ? "tabpanel" : undefined}
+                id="triage-tabpanel"
+                aria-labelledby={!isSearching ? `triage-tab-${activeTab}` : undefined}
+              >
+                {isSearching && searchError ? (
+                  <Alert variant="destructive" className="justify-between flex-wrap gap-3">
+                    <div className="flex items-center gap-2.5">
+                      <AlertCircle size={18} className="shrink-0" aria-hidden="true" />
+                      <span className="text-[13px]">Pencarian gagal: {searchError}</span>
+                    </div>
+                    <Button
+                      type="button"
+                      variant="secondary"
+                      size="sm"
+                      onClick={() => setSearchRetryTick((c) => c + 1)}
+                    >
+                      Coba Lagi
+                    </Button>
+                  </Alert>
+                ) : (loading && !isSearching) || (searchLoading && listItems.length === 0) ? (
+                  <div className="flex flex-col gap-2.5" aria-busy="true">
+                    <p className="text-[13px] text-muted-foreground">
+                      {searchLoading ? "Mencari tiket..." : "Memuat daftar tiket..."}
+                    </p>
+                    {[1, 2, 3].map((i) => (
+                      <div
+                        key={i}
+                        className="h-24 rounded-2xl bg-card border border-border animate-pulse"
+                      />
+                    ))}
+                  </div>
+                ) : listItems.length === 0 ? (
+                  <div className="bg-card border border-border rounded-2xl p-8 text-center">
+                    <p className="text-[14px] text-muted-foreground">
+                      {isSearching
+                        ? "Tidak ada tiket yang cocok."
+                        : "Tidak ada tiket di tab ini. Pikiran aman."}
+                    </p>
+                  </div>
+                ) : (
+                  <div className="flex flex-col gap-2.5">
+                    {listItems.map((t) => {
+                      const stale = isTicketStale(t);
+                      const isNew = t.status === "inbox";
+                      const isClosed = t.status === "done" || t.status === "archived";
+                      const isSnoozed = Boolean(
+                        t.snoozed_until && new Date(t.snoozed_until).getTime() > Date.now()
+                      );
+                      const isOverdue = Boolean(
+                        t.due_at &&
+                          new Date(t.due_at).getTime() < Date.now() &&
+                          t.status !== "done"
+                      );
+
+                      return (
+                        <article
+                          key={t.id}
+                          className="bg-card border border-border rounded-2xl px-5 py-4 flex flex-col lg:flex-row lg:items-center justify-between gap-3 hover:border-primary transition-colors"
+                        >
+                          <button
                             type="button"
-                            variant="outline"
-                            size="sm"
                             onClick={() => setDetailCode(t.ticket_code)}
+                            aria-label={`Buka detail ${t.ticket_code}: ${t.title}`}
+                            className="flex flex-col gap-1 min-w-0 flex-1 text-left rounded-xl cursor-pointer focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring"
                           >
-                            Detail
-                          </Button>
-                        </div>
-                      </div>
-                    );
-                  })}
-                </div>
-              )}
+                            <div className="flex flex-wrap items-center gap-2">
+                              <span className="font-mono text-[13px] font-semibold text-foreground tabular-nums">
+                                {t.ticket_code}
+                              </span>
+                              {isNew && (
+                                <Badge variant="highlight">
+                                  <span
+                                    className="w-1.5 h-1.5 rounded-full bg-current"
+                                    aria-hidden="true"
+                                  />
+                                  Baru
+                                </Badge>
+                              )}
+                              {isSearching && (
+                                <Badge variant="outline">{STATUS_LABEL[t.status]}</Badge>
+                              )}
+                              <Badge variant="secondary">
+                                {t.bucket === "kantor" ? "Kantor" : "Personal"}
+                              </Badge>
+                              {isSnoozed ? (
+                                <Badge variant="warning">
+                                  Snoozed s/d {formatDateTimeId(t.snoozed_until)}
+                                </Badge>
+                              ) : isFollowUpDue(t) ? (
+                                <Badge variant="highlight">
+                                  <span
+                                    className="w-1.5 h-1.5 rounded-full bg-current"
+                                    aria-hidden="true"
+                                  />
+                                  Saatnya follow-up
+                                </Badge>
+                              ) : isOverdue && !isClosed ? (
+                                <Badge variant="destructive">Overdue</Badge>
+                              ) : stale ? (
+                                <Badge variant="highlight-soft">
+                                  <span
+                                    className="w-1.5 h-1.5 rounded-full bg-current"
+                                    aria-hidden="true"
+                                  />
+                                  Dingin {getStaleDays(t.last_touched_at)} hari
+                                </Badge>
+                              ) : (
+                                <span className="text-[12px] text-muted-foreground">
+                                  {formatRelativeTime(t.created_at)}
+                                </span>
+                              )}
+                              <Badge variant="outline" className="font-mono">
+                                {formatSourceLabel(t.source, t.metadata)}
+                              </Badge>
+                            </div>
+
+                            <h3 className="text-[15px] font-semibold leading-snug">{t.title}</h3>
+                            {isWaitingStatus(t.status) ? (
+                              <WaitingLine ticket={t} />
+                            ) : (
+                              <SubtasksLine ticket={t} />
+                            )}
+                            <p className="text-[13px] text-muted-foreground">
+                              {t.requester_name || "Diri Sendiri"}
+                            </p>
+                          </button>
+
+                          <div className="flex flex-wrap items-center gap-1.5 shrink-0">
+                            {!isClosed && t.status !== "in_progress" && (
+                              <Button
+                                type="button"
+                                variant="primary"
+                                size="sm"
+                                onClick={() =>
+                                  quickPatch(
+                                    t,
+                                    { status: "in_progress", snoozed_until: null },
+                                    `${t.ticket_code} masuk Fokus Hari Ini.`
+                                  )
+                                }
+                              >
+                                Fokus
+                              </Button>
+                            )}
+                            {(isAntre(t.status) || t.status === "in_progress") && (
+                              <Button
+                                type="button"
+                                variant="secondary"
+                                size="sm"
+                                onClick={() => setWaitingRequest({ ticket: t })}
+                              >
+                                Nunggu
+                              </Button>
+                            )}
+                            {(isWaitingStatus(t.status) || isClosed) && (
+                              <Button
+                                type="button"
+                                variant="secondary"
+                                size="sm"
+                                onClick={() =>
+                                  quickPatch(
+                                    t,
+                                    { status: "queued" },
+                                    isClosed
+                                      ? `${t.ticket_code} dibuka lagi di Antre.`
+                                      : `${t.ticket_code} kembali ke Antre.`
+                                  )
+                                }
+                              >
+                                {t.status === "archived"
+                                  ? "Pulihkan"
+                                  : t.status === "done"
+                                    ? "Buka Lagi"
+                                    : "Ke Antre"}
+                              </Button>
+                            )}
+                            {!isClosed && (
+                              <SnoozeMenu
+                                isSnoozed={isSnoozed}
+                                onSnooze={(snoozedUntil) =>
+                                  quickPatch(
+                                    t,
+                                    { snoozed_until: snoozedUntil },
+                                    snoozedUntil
+                                      ? `${t.ticket_code} di-snooze.`
+                                      : `${t.ticket_code} diaktifkan kembali.`
+                                  )
+                                }
+                              />
+                            )}
+                            <Button
+                              type="button"
+                              variant="outline"
+                              size="sm"
+                              onClick={() => setDetailCode(t.ticket_code)}
+                            >
+                              Detail
+                            </Button>
+                          </div>
+                        </article>
+                      );
+                    })}
+                  </div>
+                )}
+              </div>
             </div>
           </section>
+            </>
+          )}
         </div>
       </main>
 
@@ -1199,15 +1547,22 @@ export function DashboardPage() {
       <FocusSwapDialog request={swapRequest} onClose={() => setSwapRequest(null)} />
 
       <WaitingDialog
-        ticket={waitingTicket}
-        onClose={() => setWaitingTicket(null)}
+        ticket={waitingRequest?.ticket ?? null}
+        initialStatus={waitingRequest?.initialStatus}
+        onClose={() => setWaitingRequest(null)}
         onConfirm={(t, result) =>
           quickPatch(
             t,
-            { status: "waiting_on_them", ...result },
-            `${t.ticket_code} pindah ke Nunggu Orang.`
+            result,
+            `${t.ticket_code} pindah ke ${STATUS_LABEL[result.status]}.`
           )
         }
+      />
+
+      <SettingsModal
+        open={settingsOpen}
+        onOpenChange={setSettingsOpen}
+        initialTab={settingsTab}
       />
     </div>
   );

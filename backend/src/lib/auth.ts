@@ -1,27 +1,28 @@
 import crypto from "node:crypto";
+import type { FastifyRequest } from "fastify";
 import { getEnv } from "../config/env.js";
+import {
+  getEffectiveAppBaseUrl,
+  getEffectiveMcpToken,
+  getEffectiveSessionSecret,
+  safeEqual,
+  verifyEffectiveAdminPassword,
+} from "../services/settingsService.js";
+
+export { safeEqual };
 
 export const SESSION_COOKIE_NAME = "radar_session";
 const SESSION_TTL_MS = 7 * 24 * 60 * 60 * 1000; // 7 days
 
-/**
- * Constant-time string comparison using SHA-256 digests so lengths never leak.
- */
-export function safeEqual(a: string, b: string): boolean {
-  const hashA = crypto.createHash("sha256").update(a, "utf8").digest();
-  const hashB = crypto.createHash("sha256").update(b, "utf8").digest();
-  return crypto.timingSafeEqual(hashA, hashB);
-}
-
-export function verifyAdminPassword(password: string): boolean {
-  return safeEqual(password, getEnv().ADMIN_PASSWORD);
+export async function verifyAdminPassword(password: string): Promise<boolean> {
+  return verifyEffectiveAdminPassword(password);
 }
 
 export function verifyMcpBearerToken(authHeader: string | undefined): boolean {
   if (!authHeader || !authHeader.startsWith("Bearer ")) return false;
   const token = authHeader.slice("Bearer ".length).trim();
   if (!token) return false;
-  return safeEqual(token, getEnv().MCP_BEARER_TOKEN);
+  return safeEqual(token, getEffectiveMcpToken());
 }
 
 interface SessionPayload {
@@ -36,7 +37,7 @@ export function createSessionToken(): string {
   };
   const encoded = Buffer.from(JSON.stringify(payload), "utf8").toString("base64url");
   const sig = crypto
-    .createHmac("sha256", getEnv().SESSION_SECRET)
+    .createHmac("sha256", getEffectiveSessionSecret())
     .update(encoded)
     .digest("base64url");
   return `${encoded}.${sig}`;
@@ -50,7 +51,7 @@ export function verifySessionToken(token: string | undefined): boolean {
   if (!encoded || !providedSig) return false;
 
   const expectedSig = crypto
-    .createHmac("sha256", getEnv().SESSION_SECRET)
+    .createHmac("sha256", getEffectiveSessionSecret())
     .update(encoded)
     .digest("base64url");
 
@@ -66,7 +67,11 @@ export function verifySessionToken(token: string | undefined): boolean {
   }
 }
 
-export function shouldUseSecureCookie(): boolean {
+export function shouldUseSecureCookie(request?: FastifyRequest): boolean {
   const env = getEnv();
-  return env.NODE_ENV === "production" && env.APP_BASE_URL.startsWith("https://");
+  if (env.NODE_ENV !== "production") return false;
+  if (request) {
+    return request.protocol === "https";
+  }
+  return getEffectiveAppBaseUrl().startsWith("https://");
 }

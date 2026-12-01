@@ -1,4 +1,5 @@
-import type { TicketStatus } from "../db/types.js";
+import crypto from "node:crypto";
+import type { TicketStatus, TicketSubtask } from "../db/types.js";
 
 /** Maximum number of tickets in "Dikerjakan" / Fokus Hari Ini. */
 export const FOCUS_LIMIT = 3;
@@ -84,11 +85,16 @@ export interface ResolvedWaiting {
   follow_up_at: Date | null | undefined;
 }
 
+/** Statuses where the ball is outside our hands (customer or third party) and tracked via follow_up_at. */
+export function isWaitingStatus(status: TicketStatus): boolean {
+  return status === "waiting_on_them" || status === "on_hold";
+}
+
 /**
- * Nunggu Orang bookkeeping. `undefined` in the result means "leave the column untouched".
- * - Entering waiting: start the clock, default follow-up in 3 days (08:30 WIB), fresh "waiting for" text.
- * - Leaving waiting: the wait is over, clear all waiting fields.
- * - Staying in waiting: apply edits as given.
+ * Waiting / On Hold bookkeeping. `undefined` in the result means "leave the column untouched".
+ * - Entering waiting/on_hold: start the clock, default follow-up in 3 days (08:30 WIB), fresh "waiting for" text.
+ * - Switching between waiting_on_them and on_hold: keep the clock running, apply edits as given.
+ * - Leaving waiting/on_hold: the wait is over, clear all waiting fields.
  * - Never waiting: waiting fields are ignored.
  */
 export function resolveWaitingPatch(
@@ -98,8 +104,8 @@ export function resolveWaitingPatch(
   defaultFollowUp: Date,
   now: Date = new Date()
 ): ResolvedWaiting {
-  const wasWaiting = currentStatus === "waiting_on_them";
-  const isWaiting = nextStatus === "waiting_on_them";
+  const wasWaiting = isWaitingStatus(currentStatus);
+  const isWaiting = isWaitingStatus(nextStatus);
 
   if (!wasWaiting && isWaiting) {
     return {
@@ -119,6 +125,27 @@ export function resolveWaitingPatch(
     };
   }
   return { waiting_for: undefined, waiting_since: undefined, follow_up_at: undefined };
+}
+
+export interface SubtaskInput {
+  id?: string;
+  title: string;
+  done?: boolean;
+}
+
+/**
+ * Normalizes a subtask list: trims titles, drops blanks, assigns stable IDs when missing.
+ */
+export function normalizeSubtasks(items?: SubtaskInput[]): TicketSubtask[] {
+  if (!items || items.length === 0) return [];
+  const result: TicketSubtask[] = [];
+  for (const item of items.slice(0, 50)) {
+    const title = item.title.trim().slice(0, 160);
+    if (!title) continue;
+    const id = item.id?.trim() || crypto.randomUUID();
+    result.push({ id, title, done: Boolean(item.done) });
+  }
+  return result;
 }
 
 /** Initial status for a newly created ticket. */

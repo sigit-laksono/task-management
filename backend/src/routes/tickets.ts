@@ -1,5 +1,6 @@
 import type { FastifyInstance, FastifyReply } from "fastify";
 import { z } from "zod";
+import { TICKET_STATUSES } from "../db/types.js";
 import { InvalidDateError, normalizeDueDate, normalizeMorningDate } from "../lib/dates.js";
 import { TicketRuleError } from "../services/ticketRules.js";
 import { requireAdmin } from "./auth.js";
@@ -14,14 +15,7 @@ import {
   updateTicket,
 } from "../services/ticketService.js";
 
-const statusEnum = z.enum([
-  "inbox",
-  "queued",
-  "in_progress",
-  "waiting_on_them",
-  "done",
-  "archived",
-]);
+const statusEnum = z.enum(TICKET_STATUSES);
 
 function sendRuleError(reply: FastifyReply, err: unknown) {
   if (err instanceof TicketRuleError) {
@@ -57,6 +51,12 @@ const listQuerySchema = z.object({
   limit: z.coerce.number().int().min(1).max(200).optional(),
 });
 
+const subtaskItemSchema = z.object({
+  id: z.string().trim().max(64).optional(),
+  title: z.string().trim().min(1).max(160),
+  done: z.boolean().optional().default(false),
+});
+
 const createManualSchema = z.object({
   title: z.string().trim().min(1, "Judul wajib diisi").max(250),
   description: z.string().trim().max(8000).optional().default(""),
@@ -68,6 +68,7 @@ const createManualSchema = z.object({
   due_at: z.string().datetime({ offset: true }).or(z.string().regex(/^\d{4}-\d{2}-\d{2}$/)).nullable().optional(),
   metadata: z.record(z.unknown()).optional(),
   next_action: z.string().trim().max(160).optional(),
+  subtasks: z.array(subtaskItemSchema).max(50).optional(),
   swap_out_code: z.string().trim().min(1).max(32).optional(),
 });
 
@@ -75,9 +76,7 @@ const updateTicketSchema = z.object({
   title: z.string().trim().min(1).max(250).optional(),
   description: z.string().trim().max(8000).optional(),
   bucket: z.enum(["kantor", "personal"]).optional(),
-  status: z
-    .enum(["inbox", "queued", "in_progress", "waiting_on_them", "done", "archived"])
-    .optional(),
+  status: statusEnum.optional(),
   priority: z.enum(["low", "normal", "high", "urgent"]).optional(),
   is_focused: z.boolean().optional(),
   due_at: z.string().nullable().optional(),
@@ -86,6 +85,7 @@ const updateTicketSchema = z.object({
   requester_name: z.string().trim().max(120).optional(),
   requester_contact: z.string().trim().max(160).optional(),
   next_action: z.string().trim().max(160).optional(),
+  subtasks: z.array(subtaskItemSchema).max(50).optional(),
   waiting_for: z.string().trim().max(160).optional(),
   follow_up_at: z.string().nullable().optional(),
   swap_out_code: z.string().trim().min(1).max(32).optional(),

@@ -13,6 +13,8 @@ const STATUS_META: Record<
     badgeVariant: "highlight" | "secondary" | "primary" | "warning" | "soft";
     stepIndex: number; // 0..3
     progressWidth: string;
+    step3Label?: string;
+    hint?: string;
   }
 > = {
   inbox: {
@@ -38,6 +40,16 @@ const STATUS_META: Record<
     badgeVariant: "warning",
     stepIndex: 2,
     progressWidth: "w-3/4",
+    step3Label: "Menunggu Anda",
+    hint: "Kami membutuhkan konfirmasi atau informasi tambahan dari Anda agar proses dapat dilanjutkan.",
+  },
+  on_hold: {
+    label: "On Hold · Menunggu Pihak Lain",
+    badgeVariant: "highlight",
+    stepIndex: 2,
+    progressWidth: "w-3/4",
+    step3Label: "On Hold",
+    hint: "Request sedang tertahan sementara karena menunggu tindak lanjut dari tim terkait atau pihak ketiga.",
   },
   done: {
     label: "Selesai",
@@ -82,7 +94,7 @@ export function PublicTrackPage() {
             <span className="text-[13px] font-semibold leading-tight">
               Personal Ticket &amp; Opty Radar
             </span>
-            <span className="font-mono text-[12px] text-muted-foreground">
+            <span className="text-[12px] text-muted-foreground">
               Status Tracking Publik
             </span>
           </div>
@@ -92,9 +104,9 @@ export function PublicTrackPage() {
           type="button"
           onClick={toggleTheme}
           aria-label="Ganti tema tampilan"
-          className="w-9 h-9 rounded-full bg-card border border-border text-foreground flex items-center justify-center hover:bg-accent transition-colors cursor-pointer"
+          className="w-11 h-11 md:w-9 md:h-9 rounded-full bg-card border border-border text-foreground flex items-center justify-center hover:bg-accent active:opacity-80 transition-colors cursor-pointer focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring"
         >
-          {theme === "dark" ? <Sun size={18} /> : <Moon size={18} />}
+          {theme === "dark" ? <Sun size={18} aria-hidden="true" /> : <Moon size={18} aria-hidden="true" />}
         </button>
       </header>
 
@@ -109,7 +121,7 @@ export function PublicTrackPage() {
           ) : error || !data || !statusMeta ? (
             <div className="flex flex-col items-center text-center gap-4 py-4">
               <Alert variant="destructive" className="w-full justify-center">
-                <AlertCircle size={18} className="shrink-0" />
+                <AlertCircle size={18} className="shrink-0" aria-hidden="true" />
                 <span className="text-[13px]">
                   {error || "Tiket tidak ditemukan atau link tidak valid."}
                 </span>
@@ -157,7 +169,7 @@ export function PublicTrackPage() {
                   <div
                     className={cn(
                       "h-full rounded-full transition-all duration-300",
-                      data.status === "waiting_on_them"
+                      data.status === "waiting_on_them" || data.status === "on_hold"
                         ? "bg-highlight"
                         : "bg-primary",
                       statusMeta.progressWidth
@@ -177,14 +189,19 @@ export function PublicTrackPage() {
                             : "text-muted-foreground"
                       )}
                     >
-                      {label}
+                      {idx === 2 && statusMeta.step3Label ? statusMeta.step3Label : label}
                     </span>
                   ))}
                 </div>
+                {statusMeta.hint && (
+                  <p className="mt-1 px-3 py-2 rounded-lg bg-warning/30 border border-border text-[12px] text-foreground">
+                    {statusMeta.hint}
+                  </p>
+                )}
               </section>
 
               <section className="p-4 rounded-xl bg-surface border border-border flex flex-col gap-1">
-                <span className="font-mono text-[12px] text-muted-foreground uppercase">
+                <span className="text-[12px] font-semibold text-muted-foreground">
                   Ringkasan Request
                 </span>
                 <p className="text-[14px] text-foreground whitespace-pre-wrap leading-relaxed">
@@ -214,7 +231,7 @@ export function PublicTrackPage() {
                       >
                         <div className="flex items-center justify-between gap-2">
                           <span className="text-[12px] font-semibold text-primary">
-                            {note.author_type === "owner" ? "Owner" : "AI Agent"}
+                            {note.author_type === "owner" ? "Pemilik" : "Asisten AI"}
                           </span>
                           <span className="font-mono text-[12px] text-muted-foreground tabular-nums">
                             {formatDateTimeId(note.created_at)}

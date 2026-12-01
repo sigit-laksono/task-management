@@ -1,6 +1,12 @@
 import assert from "node:assert/strict";
 import { describe, it } from "node:test";
-import { resolveCreateStatus, resolveStatusPatch, resolveWaitingPatch } from "./ticketRules.js";
+import { TICKET_STATUSES } from "../db/types.js";
+import {
+  normalizeSubtasks,
+  resolveCreateStatus,
+  resolveStatusPatch,
+  resolveWaitingPatch,
+} from "./ticketRules.js";
 
 const now = new Date("2025-01-10T10:00:00Z");
 const future = new Date("2025-01-11T01:30:00Z");
@@ -8,14 +14,7 @@ const past = new Date("2025-01-09T01:30:00Z");
 
 describe("resolveStatusPatch", () => {
   it("keeps is_focused equal to status === in_progress for every status", () => {
-    for (const status of [
-      "inbox",
-      "queued",
-      "in_progress",
-      "waiting_on_them",
-      "done",
-      "archived",
-    ] as const) {
+    for (const status of TICKET_STATUSES) {
       const r = resolveStatusPatch({ status: "queued", snoozed_until: null }, { status }, now);
       assert.equal(r.is_focused, status === "in_progress", status);
     }
@@ -140,6 +139,37 @@ describe("resolveWaitingPatch", () => {
     const r = resolveWaitingPatch("queued", "queued", { waiting_for: "x" }, defaultFollowUp, now);
     assert.deepEqual(r, { waiting_for: undefined, waiting_since: undefined, follow_up_at: undefined });
   });
+
+  it("entering on_hold starts the waiting clock and default follow-up", () => {
+    const r = resolveWaitingPatch(
+      "in_progress",
+      "on_hold",
+      { waiting_for: "tunggu team network" },
+      defaultFollowUp,
+      now
+    );
+    assert.equal(r.waiting_for, "tunggu team network");
+    assert.equal(r.waiting_since, now);
+    assert.equal(r.follow_up_at, defaultFollowUp);
+  });
+
+  it("switching between waiting_on_them and on_hold preserves waiting_since", () => {
+    const r = resolveWaitingPatch(
+      "waiting_on_them",
+      "on_hold",
+      { waiting_for: "tunggu team network" },
+      defaultFollowUp,
+      now
+    );
+    assert.equal(r.waiting_for, "tunggu team network");
+    assert.equal(r.waiting_since, undefined);
+    assert.equal(r.follow_up_at, undefined);
+  });
+
+  it("leaving on_hold clears waiting fields", () => {
+    const r = resolveWaitingPatch("on_hold", "in_progress", {}, defaultFollowUp, now);
+    assert.deepEqual(r, { waiting_for: "", waiting_since: null, follow_up_at: null });
+  });
 });
 
 describe("resolveCreateStatus", () => {
@@ -152,5 +182,20 @@ describe("resolveCreateStatus", () => {
       status: "in_progress",
       is_focused: true,
     });
+  });
+});
+
+describe("normalizeSubtasks", () => {
+  it("trims titles, drops blanks, preserves existing ids, and generates missing ids", () => {
+    const out = normalizeSubtasks([
+      { id: "st-1", title: "  Cek log firewall ", done: true },
+      { title: "   " },
+      { title: "Hubungi tim network" },
+    ]);
+    assert.equal(out.length, 2);
+    assert.deepEqual(out[0], { id: "st-1", title: "Cek log firewall", done: true });
+    assert.equal(out[1]?.title, "Hubungi tim network");
+    assert.equal(out[1]?.done, false);
+    assert.ok(out[1]?.id && out[1].id.length > 0);
   });
 });

@@ -82,14 +82,6 @@ export function QuickCaptureModal({
       onOpenChange={onOpenChange}
       title="Quick Capture"
       mobileBottomSheet
-      headerLeft={
-        <div className="flex items-center gap-2">
-          <span className="w-2.5 h-2.5 rounded-full bg-highlight shrink-0" aria-hidden="true" />
-          <span className="text-[16px] font-semibold tracking-[-0.01em]">
-            Quick Capture
-          </span>
-        </div>
-      }
     >
       <form onSubmit={handleSubmit} className="flex flex-col gap-4">
         <div className="flex flex-col gap-1">
@@ -147,9 +139,10 @@ export function QuickCaptureModal({
                 <button
                   key={b}
                   type="button"
+                  aria-pressed={bucket === b}
                   onClick={() => setBucket(b)}
                   className={cn(
-                    "px-4 py-1.5 rounded-full text-[12px] font-semibold cursor-pointer transition-colors",
+                    "min-h-11 md:min-h-0 px-4 py-2 md:py-1.5 rounded-full text-[12px] font-semibold cursor-pointer transition-colors active:opacity-80 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring",
                     bucket === b
                       ? "bg-primary text-primary-foreground"
                       : "bg-secondary text-secondary-foreground hover:bg-accent"
@@ -163,14 +156,15 @@ export function QuickCaptureModal({
         </div>
 
         <div className="flex flex-wrap items-center justify-between gap-3 pt-1">
-          <div className="flex items-center gap-1.5">
+          <div className="flex items-center gap-1.5" role="group" aria-label="Prioritas">
             {(["normal", "high", "urgent"] as const).map((p) => (
               <button
                 key={p}
                 type="button"
+                aria-pressed={priority === p}
                 onClick={() => setPriority(p)}
                 className={cn(
-                  "px-3 py-1 rounded-full text-[12px] font-semibold cursor-pointer capitalize",
+                  "min-h-11 md:min-h-0 px-3.5 py-2 md:px-3 md:py-1 rounded-full text-[12px] font-semibold cursor-pointer capitalize active:opacity-80 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring",
                   priority === p
                     ? p === "urgent"
                       ? "bg-destructive text-destructive-foreground"

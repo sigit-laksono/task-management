@@ -2,40 +2,67 @@ import * as DialogPrimitive from "@radix-ui/react-dialog";
 import * as DropdownMenuPrimitive from "@radix-ui/react-dropdown-menu";
 import * as SelectPrimitive from "@radix-ui/react-select";
 import * as SwitchPrimitive from "@radix-ui/react-switch";
-import { Check, ChevronDown, Radar, X } from "lucide-react";
-import type { ButtonHTMLAttributes, HTMLAttributes, ReactNode } from "react";
+import { Check, ChevronDown, X } from "lucide-react";
+import { useId, type ButtonHTMLAttributes, type HTMLAttributes, type ReactNode } from "react";
 import { cn } from "@/lib/utils";
 
 export function BrandMark({
   size = "md",
-  ringColor = "border-card",
 }: {
   size?: "sm" | "md" | "lg";
   ringColor?: string;
 }) {
-  const sizes = {
-    sm: { wrap: "w-8 h-8", icon: 17, dot: "w-2 h-2" },
-    md: { wrap: "w-9 h-9", icon: 18, dot: "w-2.5 h-2.5" },
-    lg: { wrap: "w-12 h-12", icon: 24, dot: "w-3 h-3" },
+  const uid = useId().replace(/:/g, "");
+  const gradId = `logo-grad-${uid}`;
+  const glowId = `logo-glow-${uid}`;
+
+  const px = {
+    sm: 34,
+    md: 38,
+    lg: 52,
   }[size];
 
   return (
-    <div
-      className={cn(
-        "rounded-full bg-brand flex items-center justify-center relative shrink-0",
-        sizes.wrap
-      )}
+    <svg
+      width={px}
+      height={px}
+      viewBox="0 0 120 120"
+      fill="none"
+      aria-hidden="true"
+      className="shrink-0"
     >
-      <Radar size={sizes.icon} className="text-brand-foreground" aria-hidden="true" />
-      <span
-        className={cn(
-          "rounded-full bg-highlight absolute -top-0.5 -right-0.5 border-2",
-          sizes.dot,
-          ringColor
-        )}
-        aria-hidden="true"
+      <defs>
+        <linearGradient id={gradId} x1="60" y1="12" x2="60" y2="100" gradientUnits="userSpaceOnUse">
+          <stop offset="0%" stopColor="#318FFF" />
+          <stop offset="65%" stopColor="#2779FF" />
+          <stop offset="100%" stopColor="#4C86FF" />
+        </linearGradient>
+        <radialGradient id={glowId} cx="50%" cy="86%" r="54%">
+          <stop offset="0%" stopColor="#9AC9FF" stopOpacity="0.52" />
+          <stop offset="100%" stopColor="#9AC9FF" stopOpacity="0" />
+        </radialGradient>
+      </defs>
+
+      <path
+        d="M 60 22 C 93 22 104 34 104 66 C 104 98 93 110 60 110 C 27 110 16 98 16 66 C 16 34 27 22 60 22 Z"
+        fill="#BCE4FF"
       />
-    </div>
+      <path
+        d="M 60 12 C 94 12 106 24 106 56 C 106 88 94 100 60 100 C 26 100 14 88 14 56 C 14 24 26 12 60 12 Z"
+        fill={`url(#${gradId})`}
+      />
+      <path
+        d="M 60 12 C 94 12 106 24 106 56 C 106 88 94 100 60 100 C 26 100 14 88 14 56 C 14 24 26 12 60 12 Z"
+        fill={`url(#${glowId})`}
+      />
+      <path
+        d="M 37 57 L 52 71 L 83 41"
+        stroke="#FFFFFF"
+        strokeWidth="10.5"
+        strokeLinecap="round"
+        strokeLinejoin="round"
+      />
+    </svg>
   );
 }
 
@@ -72,16 +99,16 @@ export function Button({
   };
 
   const sizes: Record<ButtonSize, string> = {
-    sm: "px-3 py-1 text-[12px] font-semibold",
-    md: "px-4 py-2 text-[13px] font-semibold",
-    lg: "px-6 py-2.5 text-[13px] font-semibold",
-    icon: "w-9 h-9 p-0",
+    sm: "min-h-11 md:min-h-0 px-3.5 py-2 md:px-3 md:py-1 text-[12px] font-semibold",
+    md: "min-h-11 md:min-h-0 px-4 py-2 text-[13px] font-semibold",
+    lg: "min-h-11 px-6 py-2.5 text-[13px] font-semibold",
+    icon: "w-11 h-11 md:w-9 md:h-9 p-0",
   };
 
   return (
     <button
       className={cn(
-        "inline-flex items-center justify-center gap-1.5 rounded-full transition-colors duration-150 cursor-pointer disabled:opacity-50 disabled:cursor-not-allowed focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring",
+        "inline-flex items-center justify-center gap-1.5 rounded-full transition-colors duration-150 cursor-pointer active:opacity-80 disabled:opacity-50 disabled:cursor-not-allowed focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring",
         variants[variant],
         sizes[size],
         className
@@ -180,7 +207,7 @@ export function Modal({
         <DialogPrimitive.Overlay className="fixed inset-0 z-50 bg-foreground/40 dark:bg-background/70 backdrop-blur-[1px]" />
         <DialogPrimitive.Content
           className={cn(
-            "dens-pop-in fixed z-50 w-full bg-card text-card-foreground border border-border shadow-raised focus:outline-none overflow-y-auto",
+            "dens-pop-in fixed z-50 w-full bg-card text-card-foreground border border-border shadow-raised focus:outline-none focus-visible:ring-2 focus-visible:ring-ring overflow-y-auto",
             mobileBottomSheet
               ? "bottom-0 left-0 right-0 rounded-t-3xl max-h-[90vh] p-6 sm:bottom-auto sm:left-1/2 sm:top-1/2 sm:-translate-x-1/2 sm:-translate-y-1/2 sm:rounded-3xl"
               : "left-1/2 top-1/2 -translate-x-1/2 -translate-y-1/2 rounded-3xl max-h-[90vh] p-6 max-w-[calc(100vw-2rem)]",
@@ -200,7 +227,7 @@ export function Modal({
             </div>
             <DialogPrimitive.Close
               aria-label="Tutup"
-              className="w-8 h-8 rounded-full bg-secondary text-secondary-foreground hover:bg-accent flex items-center justify-center shrink-0 cursor-pointer"
+              className="w-11 h-11 md:w-8 md:h-8 rounded-full bg-secondary text-secondary-foreground hover:bg-accent active:opacity-80 flex items-center justify-center shrink-0 cursor-pointer focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring"
             >
               <X size={16} aria-hidden="true" />
             </DialogPrimitive.Close>
@@ -227,7 +254,7 @@ export function PillSelect<T extends string>({
     <SelectPrimitive.Root value={value} onValueChange={(v) => onValueChange(v as T)}>
       <SelectPrimitive.Trigger
         aria-label={ariaLabel}
-        className="inline-flex items-center gap-1.5 px-3 py-1 rounded-full bg-secondary text-secondary-foreground hover:bg-accent text-[12px] font-semibold cursor-pointer focus:outline-none focus:ring-2 focus:ring-ring"
+        className="inline-flex items-center gap-1.5 min-h-11 md:min-h-0 px-3.5 py-2 md:px-3 md:py-1 rounded-full bg-secondary text-secondary-foreground hover:bg-accent active:opacity-80 text-[12px] font-semibold cursor-pointer focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring"
       >
         <SelectPrimitive.Value />
         <SelectPrimitive.Icon>
@@ -245,11 +272,11 @@ export function PillSelect<T extends string>({
               <SelectPrimitive.Item
                 key={opt.value}
                 value={opt.value}
-                className="flex items-center justify-between gap-2 px-3 py-1.5 rounded-xl text-[13px] font-medium cursor-pointer select-none outline-none data-[highlighted]:bg-accent"
+                className="flex items-center justify-between gap-2 min-h-11 md:min-h-0 px-3 py-2.5 md:py-1.5 rounded-xl text-[13px] font-medium cursor-pointer select-none outline-none data-[highlighted]:bg-accent"
               >
                 <SelectPrimitive.ItemText>{opt.label}</SelectPrimitive.ItemText>
                 <SelectPrimitive.ItemIndicator>
-                  <Check size={14} className="text-primary" />
+                  <Check size={14} className="text-primary" aria-hidden="true" />
                 </SelectPrimitive.ItemIndicator>
               </SelectPrimitive.Item>
             ))}
@@ -272,7 +299,7 @@ export function PillSwitch({
   label: string;
 }) {
   return (
-    <label htmlFor={id} className="inline-flex items-center gap-2 cursor-pointer select-none">
+    <label htmlFor={id} className="inline-flex items-center gap-2 min-h-11 md:min-h-0 cursor-pointer select-none">
       <SwitchPrimitive.Root
         id={id}
         checked={checked}
@@ -322,7 +349,7 @@ export function DropdownMenuItem({
     <DropdownMenuPrimitive.Item
       onSelect={onSelect}
       className={cn(
-        "flex items-center gap-2 px-3 py-1.5 rounded-xl text-[13px] font-medium cursor-pointer outline-none data-[highlighted]:bg-accent",
+        "flex items-center gap-2 min-h-11 md:min-h-0 px-3 py-2.5 md:py-1.5 rounded-xl text-[13px] font-medium cursor-pointer outline-none data-[highlighted]:bg-accent",
         destructive && "text-destructive"
       )}
     >

@@ -12,7 +12,15 @@ const CHOICES: Array<{ key: FollowUpChoice; label: string }> = [
   { key: "none", label: "Tanpa follow-up" },
 ];
 
+export type WaitingStatus = "waiting_on_them" | "on_hold";
+
+const WAITING_MODES: Array<{ key: WaitingStatus; label: string; hint: string }> = [
+  { key: "waiting_on_them", label: "Menunggu Pelapor", hint: "Butuh respon / konfirmasi pengirim" },
+  { key: "on_hold", label: "On Hold", hint: "Menunggu tim lain / pihak ke-3" },
+];
+
 export interface WaitingResult {
+  status: WaitingStatus;
   waiting_for: string;
   follow_up_at: string | null;
 }
@@ -25,32 +33,36 @@ function followUpIso(choice: FollowUpChoice): string | null {
 }
 
 /**
- * Asked when a ticket moves to Nunggu Orang: what are we waiting for, and when to chase.
+ * Asked when a ticket moves to Menunggu Pelapor or On Hold: who/what we are waiting for, and when to chase.
  * Both are optional; Enter confirms with the defaults (follow-up in 3 days).
  */
 export function WaitingDialog({
   ticket,
+  initialStatus = "waiting_on_them",
   onConfirm,
   onClose,
 }: {
   ticket: Ticket | null;
+  initialStatus?: WaitingStatus;
   onConfirm: (ticket: Ticket, result: WaitingResult) => void;
   onClose: () => void;
 }) {
+  const [status, setStatus] = useState<WaitingStatus>(initialStatus);
   const [waitingFor, setWaitingFor] = useState("");
   const [choice, setChoice] = useState<FollowUpChoice>("three_days");
 
   useEffect(() => {
     if (ticket) {
+      setStatus(initialStatus);
       setWaitingFor("");
       setChoice("three_days");
     }
-  }, [ticket]);
+  }, [ticket, initialStatus]);
 
   function handleSubmit(e: FormEvent) {
     e.preventDefault();
     if (!ticket) return;
-    onConfirm(ticket, { waiting_for: waitingFor.trim(), follow_up_at: followUpIso(choice) });
+    onConfirm(ticket, { status, waiting_for: waitingFor.trim(), follow_up_at: followUpIso(choice) });
     onClose();
   }
 
@@ -60,7 +72,7 @@ export function WaitingDialog({
       onOpenChange={(open) => {
         if (!open) onClose();
       }}
-      title="Pindah ke Nunggu Orang"
+      title="Pindahkan ke Menunggu / On Hold"
       maxWidthClass="max-w-md"
     >
       {ticket && (
@@ -69,6 +81,31 @@ export function WaitingDialog({
             <span className="font-mono font-semibold text-foreground">{ticket.ticket_code}</span>{" "}
             {ticket.title}
           </p>
+
+          <div className="flex flex-col gap-1.5">
+            <span className="text-[12px] font-semibold text-muted-foreground">
+              Menunggu siapa?
+            </span>
+            <div className="grid grid-cols-2 gap-2" role="group" aria-label="Menunggu siapa">
+              {WAITING_MODES.map((m) => (
+                <button
+                  key={m.key}
+                  type="button"
+                  aria-pressed={status === m.key}
+                  onClick={() => setStatus(m.key)}
+                  className={cn(
+                    "min-h-11 px-3 py-2 rounded-xl border text-left cursor-pointer transition-colors active:opacity-80 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring",
+                    status === m.key
+                      ? "bg-primary/10 border-primary text-foreground"
+                      : "bg-surface border-border text-muted-foreground hover:text-foreground"
+                  )}
+                >
+                  <div className="text-[12px] font-semibold leading-tight">{m.label}</div>
+                  <div className="text-[11px] opacity-80 leading-tight mt-0.5">{m.hint}</div>
+                </button>
+              ))}
+            </div>
+          </div>
 
           <div className="flex flex-col gap-1">
             <label htmlFor="waiting-for" className="text-[12px] font-semibold text-muted-foreground">
@@ -81,7 +118,11 @@ export function WaitingDialog({
               maxLength={160}
               value={waitingFor}
               onChange={(e) => setWaitingFor(e.target.value)}
-              placeholder={`Contoh: akses console dari ${ticket.requester_name || "klien"}`}
+              placeholder={
+                status === "on_hold"
+                  ? "Contoh: tunggu tim network / approval vendor"
+                  : `Contoh: akses console dari ${ticket.requester_name || "pelapor"}`
+              }
               className="w-full px-3.5 py-2.5 rounded-lg bg-surface border border-input text-foreground text-[14px] focus:outline-none focus:ring-2 focus:ring-ring"
             />
           </div>
@@ -90,14 +131,15 @@ export function WaitingDialog({
             <span className="text-[12px] font-semibold text-muted-foreground">
               Ingatkan untuk follow-up
             </span>
-            <div className="flex flex-wrap gap-1.5">
+            <div className="flex flex-wrap gap-1.5" role="group" aria-label="Jadwal pengingat follow-up">
               {CHOICES.map((c) => (
                 <button
                   key={c.key}
                   type="button"
+                  aria-pressed={choice === c.key}
                   onClick={() => setChoice(c.key)}
                   className={cn(
-                    "px-3.5 py-1.5 rounded-full text-[12px] font-semibold cursor-pointer transition-colors",
+                    "min-h-11 md:min-h-0 px-3.5 py-2 md:py-1.5 rounded-full text-[12px] font-semibold cursor-pointer transition-colors active:opacity-80 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring",
                     choice === c.key
                       ? "bg-primary text-primary-foreground"
                       : "bg-secondary text-secondary-foreground hover:bg-accent"

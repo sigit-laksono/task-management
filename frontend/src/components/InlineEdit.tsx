@@ -90,7 +90,7 @@ export function InlineEdit({
       onClick={() => setEditing(true)}
       aria-label={`${ariaLabel}: ${value || "kosong"}. Klik untuk ubah.`}
       className={cn(
-        "group w-full text-left rounded-lg px-1 -mx-1 hover:bg-accent transition-colors cursor-text",
+        "group w-full min-h-11 md:min-h-0 text-left rounded-lg px-1 -mx-1 py-1.5 md:py-0.5 hover:bg-accent transition-colors cursor-text focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring",
         className
       )}
     >
@@ -99,7 +99,7 @@ export function InlineEdit({
       </span>
       <Pencil
         size={12}
-        className="inline ml-1.5 -mt-0.5 text-muted-foreground opacity-0 group-hover:opacity-100 transition-opacity"
+        className="inline ml-1.5 -mt-0.5 text-muted-foreground opacity-60 md:opacity-0 md:group-hover:opacity-100 md:group-focus-visible:opacity-100 transition-opacity"
         aria-hidden="true"
       />
     </button>
