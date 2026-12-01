@@ -3,14 +3,30 @@ node_modules/
 dist/
 build/
 .vite/
+*.tsbuildinfo
+coverage/
 
-# Environment files
+# Environment files (secrets). Only the example is committed.
 .env
-.env.local
-.env.*.local
+.env.*
+!.env.example
 
-# Logs & OS
+# Database dumps & backups
+*.sql.gz
+*.dump
+backups/
+radar-backups/
+
+# Temporary verification scripts and screenshots
+*.tmp.*
+
+# Logs
 *.log
 npm-debug.log*
+
+# Editor & OS
+.idea/
+.vscode/*
+!.vscode/extensions.json
 .DS_Store
 Thumbs.db
