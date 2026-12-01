@@ -42,7 +42,7 @@ function jsonToolResult(data: unknown, isError = false) {
 function createRadarMcpServer(getAgentName: () => string): McpServer {
   const server = new McpServer(
     {
-      name: "personal-ticket-radar-mcp",
+      name: "personal-task-management-mcp",
       version: "1.0.0",
     },
     {

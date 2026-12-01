@@ -15,7 +15,7 @@ Aplikasi ini menyediakan **Remote MCP Server** standar (**MCP Streamable HTTP**)
 ```json
 {
   "mcpServers": {
-    "personal-ticket-radar": {
+    "personal-task-management": {
       "type": "http",
       "url": "https://<domain-anda>/mcp",
       "headers": {
@@ -29,7 +29,7 @@ Aplikasi ini menyediakan **Remote MCP Server** standar (**MCP Streamable HTTP**)
 ### Format YAML (Hermes Agent / Client Berbasis YAML)
 ```yaml
 mcp_servers:
-  personal_ticket_radar:
+  personal_task_management:
     url: "https://<domain-anda>/mcp"
     headers:
       Authorization: "Bearer <MCP_BEARER_TOKEN>"

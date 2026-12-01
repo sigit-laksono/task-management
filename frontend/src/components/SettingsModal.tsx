@@ -219,39 +219,27 @@ export function SettingsModal({
     ? `${settings.mcp_bearer_token.slice(0, 10)}••••••••••••${settings.mcp_bearer_token.slice(-4)}`
     : "";
 
-  const mcpJsonSnippet = settings
-    ? JSON.stringify(
-        {
-          mcpServers: {
-            "personal-ticket-radar": {
-              url: settings.mcp_endpoint_url,
-              headers: {
-                Authorization: `Bearer ${showMcpToken ? settings.mcp_bearer_token : "<MCP_BEARER_TOKEN>"}`,
-              },
+  const buildMcpSnippet = (tokenValue: string) =>
+    JSON.stringify(
+      {
+        mcpServers: {
+          "personal-task-management": {
+            url: settings!.mcp_endpoint_url,
+            headers: {
+              Authorization: `Bearer ${tokenValue}`,
             },
           },
         },
-        null,
-        2
-      )
+      },
+      null,
+      2
+    );
+
+  const mcpJsonSnippet = settings
+    ? buildMcpSnippet(showMcpToken ? settings.mcp_bearer_token : "<MCP_BEARER_TOKEN>")
     : "";
 
-  const mcpCopySnippet = settings
-    ? JSON.stringify(
-        {
-          mcpServers: {
-            "personal-ticket-radar": {
-              url: settings.mcp_endpoint_url,
-              headers: {
-                Authorization: `Bearer ${settings.mcp_bearer_token}`,
-              },
-            },
-          },
-        },
-        null,
-        2
-      )
-    : "";
+  const mcpCopySnippet = settings ? buildMcpSnippet(settings.mcp_bearer_token) : "";
 
   return (
     <Modal
@@ -354,7 +342,7 @@ export function SettingsModal({
                         required
                         value={baseUrlInput}
                         onChange={(e) => setBaseUrlInput(e.target.value)}
-                        placeholder="https://radar.domainanda.com"
+                        placeholder="https://task.domainanda.com"
                         className="w-full h-11 md:h-10 px-3.5 rounded-lg bg-card border border-input text-foreground font-mono text-[13px] focus:outline-none focus:ring-2 focus:ring-ring"
                       />
                     </div>
