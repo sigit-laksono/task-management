@@ -1,0 +1,45 @@
+services:
+  db:
+    image: postgres:16-alpine
+    restart: unless-stopped
+    environment:
+      POSTGRES_DB: ${POSTGRES_DB:-ticket_radar}
+      POSTGRES_USER: ${POSTGRES_USER:-radar}
+      # Required: compose refuses to start without it, so no default password can slip into a VPS.
+      POSTGRES_PASSWORD: ${POSTGRES_PASSWORD:?Isi POSTGRES_PASSWORD di .env dengan password acak}
+    volumes:
+      - pgdata:/var/lib/postgresql/data
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U ${POSTGRES_USER:-radar} -d ${POSTGRES_DB:-ticket_radar}"]
+      interval: 5s
+      timeout: 5s
+      retries: 10
+    networks:
+      - internal
+
+  app:
+    image: ghcr.io/sigit-laksono/personal-tracker:${IMAGE_TAG:-latest}
+    restart: unless-stopped
+    depends_on:
+      db:
+        condition: service_healthy
+    environment:
+      NODE_ENV: production
+      PORT: ${PORT:-3002}
+      APP_BASE_URL: ${APP_BASE_URL:-http://localhost:3002}
+      DATABASE_URL: postgresql://${POSTGRES_USER:-radar}:${POSTGRES_PASSWORD:?Isi POSTGRES_PASSWORD di .env dengan password acak}@db:5432/${POSTGRES_DB:-ticket_radar}
+      ADMIN_PASSWORD: ${ADMIN_PASSWORD:-}
+      SESSION_SECRET: ${SESSION_SECRET:-}
+      MCP_BEARER_TOKEN: ${MCP_BEARER_TOKEN:-}
+    ports:
+      # Bind to localhost only; expose publicly via the HTTPS reverse proxy.
+      - "127.0.0.1:${APP_PORT:-3002}:${PORT:-3002}"
+    networks:
+      - internal
+
+volumes:
+  pgdata:
+
+networks:
+  internal:
+    driver: bridge
