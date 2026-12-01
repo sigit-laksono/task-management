@@ -2,6 +2,9 @@ import assert from "node:assert/strict";
 import { describe, it } from "node:test";
 import { TICKET_STATUSES } from "../db/types.js";
 import {
+  LAST_STOP_MAX,
+  lastStopNoteContent,
+  normalizeLastStop,
   normalizeSubtasks,
   resolveCreateStatus,
   resolveStatusPatch,
@@ -197,5 +200,31 @@ describe("normalizeSubtasks", () => {
     assert.equal(out[1]?.title, "Hubungi tim network");
     assert.equal(out[1]?.done, false);
     assert.ok(out[1]?.id && out[1].id.length > 0);
+  });
+});
+
+describe("normalizeLastStop", () => {
+  it("leaves the field untouched when the patch does not include it", () => {
+    assert.equal(normalizeLastStop(undefined), undefined);
+  });
+
+  it("returns an empty string to clear, including whitespace-only input", () => {
+    assert.equal(normalizeLastStop(""), "");
+    assert.equal(normalizeLastStop("   \n "), "");
+  });
+
+  it("keeps it to one trimmed line", () => {
+    assert.equal(
+      normalizeLastStop("  CPU sudah,\n  RAM tinggal 2 node pool  "),
+      "CPU sudah, RAM tinggal 2 node pool"
+    );
+  });
+
+  it("caps the length", () => {
+    assert.equal(normalizeLastStop("a".repeat(LAST_STOP_MAX + 50))?.length, LAST_STOP_MAX);
+  });
+
+  it("labels the history note", () => {
+    assert.equal(lastStopNoteContent("Lanjut sheet baris 14"), "Terakhir sampai mana: Lanjut sheet baris 14");
   });
 });

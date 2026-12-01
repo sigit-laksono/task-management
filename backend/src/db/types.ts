@@ -45,6 +45,9 @@ export interface TicketRow {
   next_action: string;
   subtasks: TicketSubtask[];
   waiting_for: string;
+  /** Parkir: one line of where the owner stopped last time. */
+  last_stop: string;
+  last_stop_at: Date | null;
   waiting_since: Date | null;
   follow_up_at: Date | null;
   last_touched_at: Date;

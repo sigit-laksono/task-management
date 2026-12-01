@@ -39,6 +39,9 @@ export interface Ticket {
   waiting_for: string;
   waiting_since: string | null;
   follow_up_at: string | null;
+  /** Parkir: one line of where the owner stopped last time. */
+  last_stop: string;
+  last_stop_at: string | null;
   last_touched_at: string;
   created_at: string;
   updated_at: string;
@@ -116,6 +119,7 @@ export type TicketPatch = Partial<{
   subtasks: TicketSubtask[];
   waiting_for: string;
   follow_up_at: string | null;
+  last_stop: string;
   swap_out_code: string;
 }>;
 

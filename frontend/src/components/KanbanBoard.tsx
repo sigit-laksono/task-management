@@ -1,5 +1,6 @@
 import { GripVertical, Hourglass, ListChecks } from "lucide-react";
 import { useMemo, useState } from "react";
+import { LastStopLine } from "@/components/LastStopLine";
 import { Badge } from "@/components/ui";
 import type { Ticket } from "@/lib/api";
 import {
@@ -146,6 +147,8 @@ function KanbanCard({
           <span className="line-clamp-2">{ticket.next_action}</span>
         </p>
       ) : null}
+
+      <LastStopLine ticket={ticket} compact />
 
       {(followUpDue || isOverdue || stale) && (
         <div className="flex flex-wrap items-center gap-1">

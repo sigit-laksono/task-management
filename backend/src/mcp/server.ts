@@ -249,6 +249,7 @@ Nunggu Orang punya dua nilai status. Pilih sesuai siapa yang memegang bola, kare
 - Langkah berikutnya ditulis sebagai sub-task. Kartu tiket menampilkan sub-task pertama yang belum selesai, jadi taruh langkah terdekat di urutan paling atas dan buat sekecil mungkin: satu aksi fisik yang selesai di bawah 5 menit (misal "Buka file sizing dan isi baris RAM"), bukan "lanjutkan sizing".
 - subtasks mengganti seluruh daftar. Ambil dulu daftar terkini lewat get_ticket, lalu kirim daftar lengkap dengan id yang sama untuk item lama. Item yang tidak dikirim akan terhapus.
 - next_action adalah field lama dan hanya tampil kalau tiket belum punya sub-task. Utamakan subtasks.
+- last_stop (parkir): saat owner bilang mau berhenti, lepas, atau pindah ke tiket lain, tanyakan "terakhir sampai mana?" lalu simpan jawabannya di sini. Isinya posisi terakhir dan pegangan untuk masuk lagi (misal "CPU sudah, RAM tinggal 2 node pool. Lanjut sheet baris 14"), tampil di kartu sebagai "Terakhir: ...". Setiap nilai baru juga disimpan sebagai catatan internal. Jangan diisi sendiri tanpa jawaban owner. String kosong menghapusnya.
 Untuk membatalkan/menghapus tiket, ubah status menjadi 'archived' (tidak ada hard delete).`,
       inputSchema: {
         ticket_code: z.string().optional().describe("Kode tiket, misalnya REQ-012."),
@@ -302,6 +303,13 @@ Untuk membatalkan/menghapus tiket, ubah status menjadi 'archived' (tidak ada har
           .describe(
             "Untuk Nunggu Orang (waiting_on_them / on_hold): kapan menagih. YYYY-MM-DD berarti 08:30 WIB hari itu. null = tanpa follow-up."
           ),
+        last_stop: z
+          .string()
+          .max(1000)
+          .optional()
+          .describe(
+            "Parkir: satu baris posisi terakhir owner saat berhenti, dari jawaban owner. Dipotong ke 280 karakter. String kosong menghapus."
+          ),
         swap_out_ticket_code: z
           .string()
           .optional()
@@ -332,6 +340,7 @@ Untuk membatalkan/menghapus tiket, ubah status menjadi 'archived' (tidak ada har
           snoozed_until: normalizeMorningDate(snoozed_until),
           follow_up_at: normalizeMorningDate(follow_up_at),
           swap_out_code: swap_out_ticket_code,
+          actor: "mcp_agent",
         });
       } catch (err) {
         if (err instanceof InvalidDateError) {

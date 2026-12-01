@@ -20,6 +20,8 @@ import { useCallback, useEffect, useMemo, useRef, useState, type KeyboardEvent a
 import { useNavigate } from "react-router-dom";
 import { FocusSwapDialog, type FocusSwapRequest } from "@/components/FocusSwapDialog";
 import { KanbanBoard, type KanbanColumnId } from "@/components/KanbanBoard";
+import { LastStopLine } from "@/components/LastStopLine";
+import { ParkDialog } from "@/components/ParkDialog";
 import { QuickCaptureModal } from "@/components/QuickCaptureModal";
 import { SettingsModal, type SettingsTab } from "@/components/SettingsModal";
 import { SnoozeMenu } from "@/components/SnoozeMenu";
@@ -154,6 +156,7 @@ export function DashboardPage() {
   const [detailCode, setDetailCode] = useState<string | null>(null);
   const [swapRequest, setSwapRequest] = useState<FocusSwapRequest | null>(null);
   const [waitingRequest, setWaitingRequest] = useState<{ ticket: Ticket } | null>(null);
+  const [parkTicket, setParkTicket] = useState<Ticket | null>(null);
 
   const searchInputRef = useRef<HTMLInputElement>(null);
   const triageRef = useRef<HTMLElement>(null);
@@ -383,6 +386,10 @@ export function DashboardPage() {
   function handleKanbanMove(ticket: Ticket, targetColumn: KanbanColumnId) {
     if (targetColumn === "nunggu") {
       setWaitingRequest({ ticket });
+      return;
+    }
+    if (targetColumn === "antre" && ticket.status === "in_progress") {
+      setParkTicket(ticket);
       return;
     }
     if (targetColumn === "antre") {
@@ -1098,6 +1105,7 @@ export function DashboardPage() {
                             {t.title}
                           </h3>
                           <SubtasksLine ticket={t} />
+                          <LastStopLine ticket={t} />
                         </header>
 
                         <div className="flex flex-wrap items-center gap-1.5 text-[12px] text-muted-foreground">
@@ -1142,14 +1150,8 @@ export function DashboardPage() {
                           type="button"
                           variant="ghost"
                           size="sm"
-                          title="Kembalikan ke Antre"
-                          onClick={() =>
-                            quickPatch(
-                              t,
-                              { status: "queued" },
-                              `${t.ticket_code} kembali ke Antre.`
-                            )
-                          }
+                          title="Kembalikan ke Antre, catat terakhir sampai mana"
+                          onClick={() => setParkTicket(t)}
                         >
                           Lepas
                         </Button>
@@ -1399,6 +1401,7 @@ export function DashboardPage() {
                             ) : (
                               <SubtasksLine ticket={t} />
                             )}
+                            <LastStopLine ticket={t} />
                             <p className="text-[13px] text-muted-foreground">
                               {t.requester_name || "Diri Sendiri"}
                             </p>
@@ -1532,6 +1535,18 @@ export function DashboardPage() {
             t,
             result,
             `${t.ticket_code} pindah ke ${STATUS_LABEL[result.status]}.`
+          )
+        }
+      />
+
+      <ParkDialog
+        ticket={parkTicket}
+        onClose={() => setParkTicket(null)}
+        onConfirm={(t, lastStop) =>
+          quickPatch(
+            t,
+            { status: "queued", ...(lastStop !== undefined ? { last_stop: lastStop } : {}) },
+            lastStop ? `${t.ticket_code} kembali ke Antre. Posisi terakhir tersimpan.` : `${t.ticket_code} kembali ke Antre.`
           )
         }
       />

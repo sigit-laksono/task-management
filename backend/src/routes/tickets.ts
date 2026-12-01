@@ -88,6 +88,7 @@ const updateTicketSchema = z.object({
   subtasks: z.array(subtaskItemSchema).max(50).optional(),
   waiting_for: z.string().trim().max(160).optional(),
   follow_up_at: z.string().nullable().optional(),
+  last_stop: z.string().max(1000).optional(),
   swap_out_code: z.string().trim().min(1).max(32).optional(),
 });
 

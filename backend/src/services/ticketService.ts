@@ -7,6 +7,8 @@ import {
   FOCUS_LIMIT,
   FOLLOW_UP_DEFAULT_DAYS,
   TicketRuleError,
+  lastStopNoteContent,
+  normalizeLastStop,
   normalizeSubtasks,
   resolveCreateStatus,
   resolveStatusPatch,
@@ -77,6 +79,10 @@ export interface UpdateTicketInput {
   subtasks?: SubtaskInput[];
   waiting_for?: string;
   follow_up_at?: string | null;
+  /** Parkir: where the owner stopped. A new non-empty value is also kept as an internal note. "" clears it. */
+  last_stop?: string;
+  /** Who is making the change; used as the author of the parkir note. */
+  actor?: Extract<NoteAuthorType, "owner" | "mcp_agent">;
   /** When Fokus is full, return this in_progress ticket to Antre to make room. */
   swap_out_code?: string;
 }
@@ -461,6 +467,14 @@ async function applyTicketUpdate(
     params.push(JSON.stringify(normalizeSubtasks(patch.subtasks)));
   }
 
+  const lastStop = normalizeLastStop(patch.last_stop);
+  const lastStopChanged = lastStop !== undefined && lastStop !== existing.last_stop;
+  if (lastStopChanged) {
+    sets.push(`last_stop = $${idx++}`);
+    params.push(lastStop);
+    sets.push(lastStop ? `last_stop_at = NOW()` : `last_stop_at = NULL`);
+  }
+
   sets.push(`last_touched_at = NOW()`);
   sets.push(`updated_at = NOW()`);
 
@@ -470,6 +484,14 @@ async function applyTicketUpdate(
     `UPDATE tickets SET ${sets.join(", ")} WHERE id = $${idx} RETURNING *`,
     params
   );
+
+  if (lastStopChanged && lastStop) {
+    await client.query(
+      `INSERT INTO ticket_notes (ticket_id, author_type, visibility, content)
+       VALUES ($1, $2, 'internal', $3)`,
+      [existing.id, patch.actor ?? "owner", lastStopNoteContent(lastStop)]
+    );
+  }
 
   return res.rows[0] ?? null;
 }

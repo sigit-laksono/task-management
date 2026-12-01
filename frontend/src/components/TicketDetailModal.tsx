@@ -1,6 +1,7 @@
 import {
   Archive,
   ArrowDownToLine,
+  Bookmark,
   Check,
   ExternalLink,
   Hourglass,
@@ -138,6 +139,20 @@ export function TicketDetailModal({
         showToast(err instanceof ApiError ? err.message : "Gagal memperbarui tiket.");
       }
     }
+  }
+
+  /** Parkir: saving a new value also writes a history note on the server, so reload the notes. */
+  async function saveLastStop(last_stop: string) {
+    if (!ticket) return;
+    await patchTicket({ last_stop }, last_stop ? "Posisi terakhir tersimpan." : "Posisi terakhir dihapus.");
+    if (!last_stop) return;
+    const code = ticket.ticket_code;
+    api.owner
+      .getTicket(code)
+      .then((res) =>
+        setTicket((prev) => (prev && prev.ticket_code === code ? res.ticket : prev))
+      )
+      .catch(() => {});
   }
 
   async function handleAddNote(e: FormEvent) {
@@ -358,6 +373,30 @@ export function TicketDetailModal({
               )}
             </div>
           </div>
+
+          {/* Parkir: where the owner stopped last time */}
+          {ticket.status !== "done" && ticket.status !== "archived" && (
+            <div className="flex flex-col gap-1 px-4 py-3 rounded-xl bg-surface border border-border">
+              <span className="flex items-center gap-1.5 text-[12px] font-semibold text-muted-foreground">
+                <Bookmark size={14} aria-hidden="true" />
+                Terakhir sampai mana
+                {ticket.last_stop_at && (
+                  <span className="font-normal">
+                    · {formatRelativeTime(ticket.last_stop_at).toLowerCase()}
+                  </span>
+                )}
+              </span>
+              <InlineEdit
+                value={ticket.last_stop ?? ""}
+                ariaLabel="Terakhir sampai mana"
+                placeholder="Belum dicatat. Klik untuk tulis posisi terakhir."
+                maxLength={280}
+                onSave={saveLastStop}
+                className="text-[14px] font-medium"
+                inputClassName="text-[14px]"
+              />
+            </div>
+          )}
 
           {/* Context: the first thing to read when coming back to this ticket */}
           {isWaitingStatus(ticket.status) ? (

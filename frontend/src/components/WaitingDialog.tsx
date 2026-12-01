@@ -23,6 +23,8 @@ export interface WaitingResult {
   status: WaitingStatus;
   waiting_for: string;
   follow_up_at: string | null;
+  /** Parkir, only asked when the ticket was being worked on. Absent when left unchanged. */
+  last_stop?: string;
 }
 
 function followUpIso(choice: FollowUpChoice): string | null {
@@ -35,6 +37,7 @@ function followUpIso(choice: FollowUpChoice): string | null {
 /**
  * Asked when a ticket moves to Nunggu Orang: who holds the ball, what we are waiting for, and when to chase.
  * Everything is optional; Enter confirms with the defaults (Pelapor, follow-up in 3 days).
+ * When the ticket leaves Fokus, it also asks where the owner stopped (parkir).
  */
 export function WaitingDialog({
   ticket,
@@ -48,19 +51,28 @@ export function WaitingDialog({
   const [status, setStatus] = useState<WaitingStatus>("waiting_on_them");
   const [waitingFor, setWaitingFor] = useState("");
   const [choice, setChoice] = useState<FollowUpChoice>("three_days");
+  const [lastStop, setLastStop] = useState("");
+  const askLastStop = ticket?.status === "in_progress";
 
   useEffect(() => {
     if (ticket) {
       setStatus("waiting_on_them");
       setWaitingFor("");
       setChoice("three_days");
+      setLastStop(ticket.last_stop ?? "");
     }
   }, [ticket]);
 
   function handleSubmit(e: FormEvent) {
     e.preventDefault();
     if (!ticket) return;
-    onConfirm(ticket, { status, waiting_for: waitingFor.trim(), follow_up_at: followUpIso(choice) });
+    const nextStop = lastStop.trim();
+    onConfirm(ticket, {
+      status,
+      waiting_for: waitingFor.trim(),
+      follow_up_at: followUpIso(choice),
+      ...(askLastStop && nextStop !== (ticket.last_stop ?? "").trim() ? { last_stop: nextStop } : {}),
+    });
     onClose();
   }
 
@@ -124,6 +136,23 @@ export function WaitingDialog({
               className="w-full px-3.5 py-2.5 rounded-lg bg-surface border border-input text-foreground text-[14px] focus:outline-none focus:ring-2 focus:ring-ring"
             />
           </div>
+
+          {askLastStop && (
+            <div className="flex flex-col gap-1">
+              <label htmlFor="waiting-last-stop" className="text-[12px] font-semibold text-muted-foreground">
+                Terakhir sampai mana? (opsional)
+              </label>
+              <input
+                id="waiting-last-stop"
+                type="text"
+                maxLength={280}
+                value={lastStop}
+                onChange={(e) => setLastStop(e.target.value)}
+                placeholder="Contoh: draft sudah dikirim, tinggal revisi bagian biaya"
+                className="w-full px-3.5 py-2.5 rounded-lg bg-surface border border-input text-foreground text-[14px] focus:outline-none focus:ring-2 focus:ring-ring"
+              />
+            </div>
+          )}
 
           <div className="flex flex-col gap-1.5">
             <span className="text-[12px] font-semibold text-muted-foreground">

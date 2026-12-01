@@ -148,6 +148,22 @@ export function normalizeSubtasks(items?: SubtaskInput[]): TicketSubtask[] {
   return result;
 }
 
+export const LAST_STOP_MAX = 280;
+
+/**
+ * Parkir ("terakhir sampai mana?"): trims and caps the text.
+ * Returns undefined when the patch does not touch it, "" to clear it.
+ */
+export function normalizeLastStop(value: string | undefined): string | undefined {
+  if (value === undefined) return undefined;
+  return value.replace(/\s+/g, " ").trim().slice(0, LAST_STOP_MAX);
+}
+
+/** Internal note written each time a new parkir text is saved, so earlier stops stay in the history. */
+export function lastStopNoteContent(text: string): string {
+  return `Terakhir sampai mana: ${text}`;
+}
+
 /** Initial status for a newly created ticket. */
 export function resolveCreateStatus(input: {
   status?: TicketStatus;
