@@ -506,7 +506,7 @@ export function DashboardPage() {
         <div className="flex items-center gap-2.5 min-w-0">
           <BrandMark size="sm" ringColor="border-card" />
           <div className="flex flex-col min-w-0">
-            <span className="text-[13px] font-semibold leading-tight truncate">Opty Radar</span>
+            <span className="text-[13px] font-semibold leading-tight truncate">Personal Task Management</span>
             <span className="font-mono text-[11px] text-muted-foreground truncate">
               {catchup?.last_owner_seen_at
                 ? `Cek ${formatRelativeTime(catchup.last_owner_seen_at).toLowerCase()}`
@@ -798,7 +798,7 @@ export function DashboardPage() {
           <header className="flex flex-col lg:flex-row lg:items-center lg:justify-between gap-4">
             <div className="flex flex-col gap-1">
               <h1 className="text-[28px] font-bold tracking-[-0.035em] leading-tight">
-                Radar Tiket
+                Personal Task Management
               </h1>
               <p className="text-[13px] text-muted-foreground">
                 {lastCheckedText} ·{" "}

@@ -1,4 +1,4 @@
-# Personal Ticket & Opty Radar
+# Personal Task Management
 
 Tracker tiket dan tugas pribadi untuk satu orang, dirancang supaya cocok dengan cara kerja otak ADHD: tidak ada tiket yang hilang dari layar, konteks tersimpan saat berhenti, dan pekerjaan yang sedang dikerjakan dibatasi supaya kepala tetap jernih.
 

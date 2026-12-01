@@ -92,7 +92,7 @@ export function PublicTrackPage() {
           <BrandMark size="md" ringColor="border-background" />
           <div className="flex flex-col">
             <span className="text-[13px] font-semibold leading-tight">
-              Personal Ticket &amp; Opty Radar
+              Personal Task Management
             </span>
             <span className="text-[12px] text-muted-foreground">
               Status Tracking Publik

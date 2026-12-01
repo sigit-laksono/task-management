@@ -102,7 +102,7 @@ export function LoginPage() {
             <BrandMark size="lg" ringColor="border-card" />
             <div className="flex flex-col gap-1 mt-1">
               <h1 className="text-[20px] font-semibold tracking-[-0.02em]">
-                Personal Ticket &amp; Opty Radar
+                Personal Task Management
               </h1>
               <p className="text-[13px] text-muted-foreground">
                 {setupRequired
