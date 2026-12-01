@@ -4,6 +4,7 @@ import { RateLimiter } from "../lib/rateLimit.js";
 import {
   SESSION_COOKIE_NAME,
   createSessionToken,
+  readSessionToken,
   shouldUseSecureCookie,
   verifyAdminPassword,
   verifySessionToken,
@@ -13,6 +14,7 @@ import {
   completeInitialAdminSetup,
   needsAdminSetup,
 } from "../services/settingsService.js";
+import { revokeSession } from "../services/sessionRevocation.js";
 
 const loginBodySchema = z.object({
   password: z.string().min(1, "Password wajib diisi"),
@@ -111,7 +113,10 @@ export async function registerAuthRoutes(app: FastifyInstance): Promise<void> {
     return reply.send({ authenticated: true, setup_required: false });
   });
 
-  app.post("/api/auth/logout", async (_request, reply) => {
+  app.post("/api/auth/logout", async (request, reply) => {
+    // Revoke this session server-side too, so a copied cookie stops working right away.
+    const session = readSessionToken(request.cookies?.[SESSION_COOKIE_NAME]);
+    if (session) await revokeSession(session.jti, session.exp);
     reply.clearCookie(SESSION_COOKIE_NAME, { path: "/" });
     return reply.send({ authenticated: false });
   });

@@ -2,16 +2,19 @@ import fs from "node:fs";
 import path from "node:path";
 import { fileURLToPath } from "node:url";
 import fastifyCookie from "@fastify/cookie";
+import fastifyHelmet from "@fastify/helmet";
 import fastifyStatic from "@fastify/static";
 import Fastify from "fastify";
 import { getDatabasePasswordProblem, getEnv } from "./config/env.js";
 import { runMigrations } from "./db/migrate.js";
 import { checkDbHealth, closePool } from "./db/pool.js";
+import { buildLoggerOptions } from "./lib/logging.js";
 import { registerMcpRoutes } from "./mcp/server.js";
 import { registerAuthRoutes } from "./routes/auth.js";
 import { registerPublicRoutes } from "./routes/public.js";
 import { registerSettingsRoutes } from "./routes/settings.js";
 import { registerTicketRoutes } from "./routes/tickets.js";
+import { initRevokedSessions } from "./services/sessionRevocation.js";
 import { initRuntimeSettings } from "./services/settingsService.js";
 
 const __dirname = path.dirname(fileURLToPath(import.meta.url));
@@ -37,10 +40,25 @@ async function bootstrap() {
   }
 
   await initRuntimeSettings();
+  await initRevokedSessions();
 
   const app = Fastify({
-    logger: false,
-    trustProxy: true,
+    logger: buildLoggerOptions(env.NODE_ENV),
+    // Trust exactly one hop: the HTTPS reverse proxy in front of the app. `true` would trust a
+    // client-supplied X-Forwarded-For and let anyone fake their IP past the login rate limit.
+    // (hop 0 = the direct connection, which can only be the proxy because the port is bound to 127.0.0.1.)
+    trustProxy: (_address: string, hop: number) => hop === 0,
+  });
+
+  // Security headers. CSP allows only this origin (the SPA has no external scripts or fonts);
+  // inline styles stay allowed for React style props. HTTPS upgrade is the reverse proxy's job,
+  // and upgrading here would break plain-http access on localhost.
+  await app.register(fastifyHelmet, {
+    contentSecurityPolicy: {
+      directives: {
+        "upgrade-insecure-requests": null,
+      },
+    },
   });
 
   await app.register(fastifyCookie);
