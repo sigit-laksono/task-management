@@ -24,7 +24,7 @@ import { QuickCaptureModal } from "@/components/QuickCaptureModal";
 import { SettingsModal, type SettingsTab } from "@/components/SettingsModal";
 import { SnoozeMenu } from "@/components/SnoozeMenu";
 import { TicketDetailModal } from "@/components/TicketDetailModal";
-import { WaitingDialog, type WaitingStatus } from "@/components/WaitingDialog";
+import { WaitingDialog } from "@/components/WaitingDialog";
 import { useToast } from "@/components/Toast";
 import {
   Alert,
@@ -46,7 +46,13 @@ import {
   type TicketBucket,
   type TicketPatch,
 } from "@/lib/api";
-import { STATUS_LABEL, isAntre, isWaitingStatus } from "@/lib/status";
+import {
+  STATUS_LABEL,
+  WAITING_GROUP_LABEL,
+  isAntre,
+  isWaitingStatus,
+  waitingPartyLabel,
+} from "@/lib/status";
 import { useTheme } from "@/lib/theme";
 import {
   cn,
@@ -59,7 +65,7 @@ import {
 } from "@/lib/utils";
 
 type BucketFilter = "all" | TicketBucket;
-type TriageTab = "antre" | "waiting_on_them" | "on_hold" | "done" | "snoozed";
+type TriageTab = "antre" | "nunggu" | "done" | "snoozed";
 type DashboardView = "radar" | "kanban";
 
 const DONE_TAB_DAYS = 14;
@@ -101,16 +107,15 @@ function SubtasksLine({ ticket }: { ticket: Ticket }) {
   );
 }
 
-/** Waiting / On Hold: what, since when, and when to chase. */
+/** Nunggu Orang: who holds the ball, what, since when, and when to chase. */
 function WaitingLine({ ticket }: { ticket: Ticket }) {
   const since = ticket.waiting_since ? formatRelativeTime(ticket.waiting_since).toLowerCase() : null;
-  const fallbackLabel = ticket.status === "on_hold" ? "Menunggu pihak lain" : "Nunggu balasan pelapor";
-  const prefix = ticket.status === "on_hold" ? "On Hold" : "Pelapor";
+  const party = waitingPartyLabel(ticket.status);
   return (
     <p className="flex items-start gap-1.5 text-[13px] text-foreground">
       <Hourglass size={14} className="shrink-0 mt-0.5 text-warning-foreground" aria-hidden="true" />
       <span className="leading-snug">
-        {ticket.waiting_for ? `${prefix}: ${ticket.waiting_for}` : fallbackLabel}
+        <span className="font-semibold">{party}:</span> {ticket.waiting_for || "nunggu balasan"}
         <span className="text-muted-foreground">
           {since && ` · sejak ${since}`}
           {ticket.follow_up_at && ` · follow-up ${formatDateTimeId(ticket.follow_up_at)}`}
@@ -148,10 +153,7 @@ export function DashboardPage() {
   const [settingsTab, setSettingsTab] = useState<SettingsTab>("general");
   const [detailCode, setDetailCode] = useState<string | null>(null);
   const [swapRequest, setSwapRequest] = useState<FocusSwapRequest | null>(null);
-  const [waitingRequest, setWaitingRequest] = useState<{
-    ticket: Ticket;
-    initialStatus?: WaitingStatus;
-  } | null>(null);
+  const [waitingRequest, setWaitingRequest] = useState<{ ticket: Ticket } | null>(null);
 
   const searchInputRef = useRef<HTMLInputElement>(null);
   const triageRef = useRef<HTMLElement>(null);
@@ -379,8 +381,8 @@ export function DashboardPage() {
   }
 
   function handleKanbanMove(ticket: Ticket, targetColumn: KanbanColumnId) {
-    if (targetColumn === "waiting_on_them" || targetColumn === "on_hold") {
-      setWaitingRequest({ ticket, initialStatus: targetColumn });
+    if (targetColumn === "nunggu") {
+      setWaitingRequest({ ticket });
       return;
     }
     if (targetColumn === "antre") {
@@ -430,8 +432,7 @@ export function DashboardPage() {
   const tabCounts = useMemo(
     () => ({
       antre: antreItems.length,
-      waiting_on_them: filteredActive.filter((t) => t.status === "waiting_on_them").length,
-      on_hold: filteredActive.filter((t) => t.status === "on_hold").length,
+      nunggu: filteredActive.filter((t) => isWaitingStatus(t.status)).length,
       done: filteredDone.length,
       snoozed: filteredSnoozed.length,
     }),
@@ -442,7 +443,7 @@ export function DashboardPage() {
     if (activeTab === "snoozed") return filteredSnoozed;
     if (activeTab === "done") return filteredDone;
     if (activeTab === "antre") return antreItems;
-    return filteredActive.filter((t) => t.status === activeTab);
+    return filteredActive.filter((t) => isWaitingStatus(t.status));
   }, [activeTab, antreItems, filteredActive, filteredDone, filteredSnoozed]);
 
   // All counters on screen come from the same loaded lists, so sidebar, tabs and banner always agree.
@@ -702,40 +703,21 @@ export function DashboardPage() {
             <div className="flex flex-col gap-1">
               <button
                 type="button"
-                aria-pressed={view === "radar" && activeTab === "waiting_on_them"}
+                aria-pressed={view === "radar" && activeTab === "nunggu"}
                 onClick={() => {
                   setView("radar");
-                  setActiveTab("waiting_on_them");
+                  setActiveTab("nunggu");
                 }}
                 className={cn(
                   "flex items-center justify-between px-4 py-2 rounded-full text-[13px] font-semibold transition-colors cursor-pointer focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring",
-                  view === "radar" && activeTab === "waiting_on_them"
+                  view === "radar" && activeTab === "nunggu"
                     ? "bg-accent text-accent-foreground"
                     : "text-muted-foreground hover:bg-accent hover:text-foreground"
                 )}
               >
-                <span>Menunggu Pelapor</span>
+                <span>{WAITING_GROUP_LABEL}</span>
                 <span className="font-mono text-[12px] px-1.5 py-0.5 rounded-full bg-warning text-warning-foreground tabular-nums">
-                  {tabCounts.waiting_on_them}
-                </span>
-              </button>
-              <button
-                type="button"
-                aria-pressed={view === "radar" && activeTab === "on_hold"}
-                onClick={() => {
-                  setView("radar");
-                  setActiveTab("on_hold");
-                }}
-                className={cn(
-                  "flex items-center justify-between px-4 py-2 rounded-full text-[13px] font-semibold transition-colors cursor-pointer focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring",
-                  view === "radar" && activeTab === "on_hold"
-                    ? "bg-accent text-accent-foreground"
-                    : "text-muted-foreground hover:bg-accent hover:text-foreground"
-                )}
-              >
-                <span>On Hold</span>
-                <span className="font-mono text-[12px] px-1.5 py-0.5 rounded-full bg-highlight-soft text-highlight-soft-foreground tabular-nums">
-                  {tabCounts.on_hold}
+                  {tabCounts.nunggu}
                 </span>
               </button>
               <button
@@ -1026,10 +1008,7 @@ export function DashboardPage() {
                         type="button"
                         onClick={() => {
                           setSearchQuery("");
-                          const hasCustomerFollowUp = filteredActive.some(
-                            (t) => t.status === "waiting_on_them" && isFollowUpDue(t)
-                          );
-                          setActiveTab(hasCustomerFollowUp ? "waiting_on_them" : "on_hold");
+                          setActiveTab("nunggu");
                           triageRef.current?.scrollIntoView({
                             behavior: preferredScrollBehavior(),
                             block: "start",
@@ -1234,8 +1213,7 @@ export function DashboardPage() {
                   badge: "secondary" | "warning" | "highlight-soft" | "soft";
                 }> = [
                   { key: "antre", label: "Antre", badge: "secondary" },
-                  { key: "waiting_on_them", label: "Menunggu Pelapor", badge: "warning" },
-                  { key: "on_hold", label: "On Hold", badge: "highlight-soft" },
+                  { key: "nunggu", label: WAITING_GROUP_LABEL, badge: "warning" },
                   { key: "done", label: `Selesai (${DONE_TAB_DAYS} hari)`, badge: "soft" },
                   ...(tabCounts.snoozed > 0 || activeTab === "snoozed"
                     ? [{ key: "snoozed" as const, label: "Snoozed", badge: "secondary" as const }]
@@ -1548,7 +1526,6 @@ export function DashboardPage() {
 
       <WaitingDialog
         ticket={waitingRequest?.ticket ?? null}
-        initialStatus={waitingRequest?.initialStatus}
         onClose={() => setWaitingRequest(null)}
         onConfirm={(t, result) =>
           quickPatch(

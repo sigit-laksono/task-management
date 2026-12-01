@@ -2,7 +2,13 @@ import { GripVertical, Hourglass, ListChecks } from "lucide-react";
 import { useMemo, useState } from "react";
 import { Badge } from "@/components/ui";
 import type { Ticket } from "@/lib/api";
-import { isAntre, isWaitingStatus, STATUS_LABEL } from "@/lib/status";
+import {
+  isAntre,
+  isWaitingStatus,
+  STATUS_LABEL,
+  WAITING_GROUP_LABEL,
+  waitingPartyLabel,
+} from "@/lib/status";
 import {
   cn,
   formatDateTimeId,
@@ -13,7 +19,7 @@ import {
   isTicketStale,
 } from "@/lib/utils";
 
-export type KanbanColumnId = "antre" | "in_progress" | "waiting_on_them" | "on_hold" | "done";
+export type KanbanColumnId = "antre" | "in_progress" | "nunggu" | "done";
 
 interface ColumnDef {
   id: KanbanColumnId;
@@ -24,16 +30,14 @@ interface ColumnDef {
 const COLUMNS: ColumnDef[] = [
   { id: "antre", title: "Antre", dotClass: "bg-muted-foreground" },
   { id: "in_progress", title: "Dikerjakan", dotClass: "bg-primary" },
-  { id: "waiting_on_them", title: "Menunggu Pelapor", dotClass: "bg-warning-foreground" },
-  { id: "on_hold", title: "On Hold", dotClass: "bg-highlight" },
+  { id: "nunggu", title: WAITING_GROUP_LABEL, dotClass: "bg-warning-foreground" },
   { id: "done", title: "Selesai (14 hari)", dotClass: "bg-soft-foreground" },
 ];
 
 function ticketColumn(ticket: Ticket): KanbanColumnId | null {
   if (isAntre(ticket.status)) return "antre";
   if (ticket.status === "in_progress") return "in_progress";
-  if (ticket.status === "waiting_on_them") return "waiting_on_them";
-  if (ticket.status === "on_hold") return "on_hold";
+  if (isWaitingStatus(ticket.status)) return "nunggu";
   if (ticket.status === "done") return "done";
   return null;
 }
@@ -119,8 +123,10 @@ function KanbanCard({
         <p className="flex items-start gap-1.5 text-[12px] text-muted-foreground leading-snug">
           <Hourglass size={13} className="shrink-0 mt-0.5 text-warning-foreground" aria-hidden="true" />
           <span className="line-clamp-2">
-            {ticket.waiting_for ||
-              (ticket.status === "on_hold" ? "Menunggu pihak lain" : "Menunggu balasan pelapor")}
+            <span className="font-semibold text-foreground">
+              {waitingPartyLabel(ticket.status)}:
+            </span>{" "}
+            {ticket.waiting_for || "nunggu balasan"}
             {ticket.follow_up_at && ` · ${formatDateTimeId(ticket.follow_up_at)}`}
           </span>
         </p>
@@ -175,9 +181,9 @@ function KanbanCard({
 }
 
 /**
- * 5-column Kanban view matching the ticket lifecycle.
+ * 4-column Kanban view matching the owner's status model (Antre, Dikerjakan, Nunggu Orang, Selesai).
  * Dragging between columns delegates to `onMoveTicket` so existing rules
- * (3-slot Fokus limit swap and Waiting/On Hold dialog) still apply.
+ * (3-slot Fokus limit swap and the Nunggu Orang dialog) still apply.
  */
 export function KanbanBoard({
   tickets,
@@ -201,8 +207,7 @@ export function KanbanBoard({
     const map: Record<KanbanColumnId, Ticket[]> = {
       antre: [],
       in_progress: [],
-      waiting_on_them: [],
-      on_hold: [],
+      nunggu: [],
       done: [],
     };
     const archived: Ticket[] = [];
@@ -260,7 +265,7 @@ export function KanbanBoard({
                 onMoveTicket(dropped, col.id);
               }}
               className={cn(
-                "lg:min-w-[260px] lg:flex-1 rounded-2xl bg-surface/80 border border-border p-3 flex flex-col gap-3 transition-colors",
+                "lg:min-w-[220px] lg:flex-1 rounded-2xl bg-surface/80 border border-border p-3 flex flex-col gap-3 transition-colors",
                 isOver && "ring-2 ring-primary bg-primary/5 border-primary"
               )}
             >

@@ -182,9 +182,7 @@ function createRadarMcpServer(getAgentName: () => string): McpServer {
           .string()
           .max(160)
           .optional()
-          .describe(
-            "Satu kalimat pendek: langkah fisik berikutnya yang harus dilakukan owner, misal 'Kirim draft sizing ke Budi'."
-          ),
+          .describe("Field lama. Hanya tampil kalau tiket tidak punya sub-task. Utamakan subtasks."),
         subtasks: z
           .array(
             z.object({
@@ -195,7 +193,9 @@ function createRadarMcpServer(getAgentName: () => string): McpServer {
           )
           .max(50)
           .optional()
-          .describe("Daftar sub-task checklist untuk tiket ini."),
+          .describe(
+            "Sub-task checklist. Item pertama adalah langkah berikutnya yang tampil di kartu: buat sekecil mungkin, satu aksi fisik di bawah 5 menit."
+          ),
       },
     },
     async (args) => {
@@ -240,12 +240,15 @@ function createRadarMcpServer(getAgentName: () => string): McpServer {
       title: "Update Ticket",
       description:
         `Ubah status, bucket (kantor/personal), prioritas, deadline, snooze, atau Fokus Hari Ini. Otomatis memperbarui last_touched_at.
-Model status: Baru/Antre (inbox/queued), Dikerjakan (in_progress = Fokus Hari Ini, maksimal ${FOCUS_LIMIT} tiket), Menunggu Pelapor (waiting_on_them), On Hold (on_hold = tunggu pihak lain/vendor/tim internal), Selesai (done), Ditutup/Arsip (archived).
+Model status (sudut pandang owner): Antre (inbox = baru masuk, queued), Dikerjakan (in_progress = Fokus Hari Ini, maksimal ${FOCUS_LIMIT} tiket), Nunggu Orang (bola bukan di owner), Selesai (done), Ditutup/Arsip (archived).
+Nunggu Orang punya dua nilai status. Pilih sesuai siapa yang memegang bola, karena pelapor melihat bedanya di halaman tracking: waiting_on_them = nunggu jawaban/konfirmasi pelapor (default kalau ragu), on_hold = nunggu pihak lain (tim internal, vendor, approval).
 - status 'in_progress' atau is_focused=true memasukkan tiket ke Fokus. is_focused=false mengembalikannya ke Antre (queued).
 - Jika Fokus penuh, tool mengembalikan error FOCUS_FULL beserta daftar tiket fokus. Tanyakan ke owner tiket mana yang dikembalikan ke Antre, lalu panggil ulang dengan swap_out_ticket_code. Jangan memilih sendiri.
 - Snooze pada tiket in_progress memindahkannya ke Antre.
-- Saat memindahkan ke waiting_on_them atau on_hold, isi waiting_for (nunggu apa dari siapa). follow_up_at default 3 hari lagi jam 08:30 WIB. Keluar dari kedua status tunggu tersebut menghapus waiting_for dan follow_up_at.
-- next_action: satu kalimat langkah berikutnya, tampil di kartu tiket. Perbarui saat konteks berubah.
+- Saat memindahkan ke Nunggu Orang, isi waiting_for (nunggu apa dari siapa). follow_up_at default 3 hari lagi jam 08:30 WIB. Keluar dari kedua status tunggu tersebut menghapus waiting_for dan follow_up_at.
+- Langkah berikutnya ditulis sebagai sub-task. Kartu tiket menampilkan sub-task pertama yang belum selesai, jadi taruh langkah terdekat di urutan paling atas dan buat sekecil mungkin: satu aksi fisik yang selesai di bawah 5 menit (misal "Buka file sizing dan isi baris RAM"), bukan "lanjutkan sizing".
+- subtasks mengganti seluruh daftar. Ambil dulu daftar terkini lewat get_ticket, lalu kirim daftar lengkap dengan id yang sama untuk item lama. Item yang tidak dikirim akan terhapus.
+- next_action adalah field lama dan hanya tampil kalau tiket belum punya sub-task. Utamakan subtasks.
 Untuk membatalkan/menghapus tiket, ubah status menjadi 'archived' (tidak ada hard delete).`,
       inputSchema: {
         ticket_code: z.string().optional().describe("Kode tiket, misalnya REQ-012."),
@@ -269,7 +272,11 @@ Untuk membatalkan/menghapus tiket, ubah status menjadi 'archived' (tidak ada har
         metadata: z.record(z.unknown()).optional(),
         requester_name: z.string().max(120).optional(),
         requester_contact: z.string().max(160).optional(),
-        next_action: z.string().max(160).optional().describe("Langkah berikutnya, satu kalimat."),
+        next_action: z
+          .string()
+          .max(160)
+          .optional()
+          .describe("Field lama. Hanya tampil kalau tiket belum punya sub-task. Utamakan subtasks."),
         subtasks: z
           .array(
             z.object({
@@ -280,18 +287,20 @@ Untuk membatalkan/menghapus tiket, ubah status menjadi 'archived' (tidak ada har
           )
           .max(50)
           .optional()
-          .describe("Daftar sub-task checklist ({ id?, title, done? })."),
+          .describe(
+            "Daftar lengkap sub-task ({ id?, title, done? }), menggantikan daftar lama. Item pertama yang belum selesai tampil di kartu sebagai langkah berikutnya."
+          ),
         waiting_for: z
           .string()
           .max(160)
           .optional()
-          .describe("Untuk waiting_on_them / on_hold: nunggu apa dari siapa."),
+          .describe("Untuk Nunggu Orang (waiting_on_them / on_hold): nunggu apa dari siapa."),
         follow_up_at: z
           .string()
           .nullable()
           .optional()
           .describe(
-            "Untuk waiting_on_them / on_hold: kapan menagih. YYYY-MM-DD berarti 08:30 WIB hari itu. null = tanpa follow-up."
+            "Untuk Nunggu Orang (waiting_on_them / on_hold): kapan menagih. YYYY-MM-DD berarti 08:30 WIB hari itu. null = tanpa follow-up."
           ),
         swap_out_ticket_code: z
           .string()

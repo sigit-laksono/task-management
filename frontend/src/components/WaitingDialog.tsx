@@ -15,8 +15,8 @@ const CHOICES: Array<{ key: FollowUpChoice; label: string }> = [
 export type WaitingStatus = "waiting_on_them" | "on_hold";
 
 const WAITING_MODES: Array<{ key: WaitingStatus; label: string; hint: string }> = [
-  { key: "waiting_on_them", label: "Menunggu Pelapor", hint: "Butuh respon / konfirmasi pengirim" },
-  { key: "on_hold", label: "On Hold", hint: "Menunggu tim lain / pihak ke-3" },
+  { key: "waiting_on_them", label: "Pelapor", hint: "Butuh jawaban atau konfirmasi pengirim" },
+  { key: "on_hold", label: "Pihak lain", hint: "Tim lain, vendor, atau approval" },
 ];
 
 export interface WaitingResult {
@@ -33,31 +33,29 @@ function followUpIso(choice: FollowUpChoice): string | null {
 }
 
 /**
- * Asked when a ticket moves to Menunggu Pelapor or On Hold: who/what we are waiting for, and when to chase.
- * Both are optional; Enter confirms with the defaults (follow-up in 3 days).
+ * Asked when a ticket moves to Nunggu Orang: who holds the ball, what we are waiting for, and when to chase.
+ * Everything is optional; Enter confirms with the defaults (Pelapor, follow-up in 3 days).
  */
 export function WaitingDialog({
   ticket,
-  initialStatus = "waiting_on_them",
   onConfirm,
   onClose,
 }: {
   ticket: Ticket | null;
-  initialStatus?: WaitingStatus;
   onConfirm: (ticket: Ticket, result: WaitingResult) => void;
   onClose: () => void;
 }) {
-  const [status, setStatus] = useState<WaitingStatus>(initialStatus);
+  const [status, setStatus] = useState<WaitingStatus>("waiting_on_them");
   const [waitingFor, setWaitingFor] = useState("");
   const [choice, setChoice] = useState<FollowUpChoice>("three_days");
 
   useEffect(() => {
     if (ticket) {
-      setStatus(initialStatus);
+      setStatus("waiting_on_them");
       setWaitingFor("");
       setChoice("three_days");
     }
-  }, [ticket, initialStatus]);
+  }, [ticket]);
 
   function handleSubmit(e: FormEvent) {
     e.preventDefault();
@@ -72,7 +70,7 @@ export function WaitingDialog({
       onOpenChange={(open) => {
         if (!open) onClose();
       }}
-      title="Pindahkan ke Menunggu / On Hold"
+      title="Pindahkan ke Nunggu Orang"
       maxWidthClass="max-w-md"
     >
       {ticket && (
@@ -84,9 +82,9 @@ export function WaitingDialog({
 
           <div className="flex flex-col gap-1.5">
             <span className="text-[12px] font-semibold text-muted-foreground">
-              Menunggu siapa?
+              Bolanya di siapa?
             </span>
-            <div className="grid grid-cols-2 gap-2" role="group" aria-label="Menunggu siapa">
+            <div className="grid grid-cols-2 gap-2" role="group" aria-label="Bolanya di siapa">
               {WAITING_MODES.map((m) => (
                 <button
                   key={m.key}
