@@ -4,7 +4,7 @@ import { fileURLToPath } from "node:url";
 import fastifyCookie from "@fastify/cookie";
 import fastifyStatic from "@fastify/static";
 import Fastify from "fastify";
-import { getEnv } from "./config/env.js";
+import { getDatabasePasswordProblem, getEnv } from "./config/env.js";
 import { runMigrations } from "./db/migrate.js";
 import { checkDbHealth, closePool } from "./db/pool.js";
 import { registerMcpRoutes } from "./mcp/server.js";
@@ -18,6 +18,16 @@ const __dirname = path.dirname(fileURLToPath(import.meta.url));
 
 async function bootstrap() {
   const env = getEnv();
+
+  if (env.NODE_ENV === "production") {
+    const problem = getDatabasePasswordProblem(env.DATABASE_URL);
+    if (problem) {
+      throw new Error(
+        `Menolak start di production: ${problem} Ganti POSTGRES_PASSWORD di .env dengan password acak (min. 12 karakter). ` +
+          "Kalau volume database sudah pernah dibuat, ganti juga password user di Postgres (ALTER USER) supaya sama."
+      );
+    }
+  }
 
   const applied = await runMigrations();
   if (applied.length > 0) {

@@ -6,6 +6,7 @@ import type { FastifyInstance, FastifyReply, FastifyRequest } from "fastify";
 import { z } from "zod";
 import { TICKET_STATUSES } from "../db/types.js";
 import { verifyMcpBearerToken } from "../lib/auth.js";
+import { MCP_SWEEP_INTERVAL_MS, McpSessionStore } from "./sessionStore.js";
 import { InvalidDateError, normalizeDueDate, normalizeMorningDate } from "../lib/dates.js";
 import { FOCUS_LIMIT, TicketRuleError } from "../services/ticketRules.js";
 import {
@@ -431,7 +432,18 @@ function verifyBearerOrReject(request: FastifyRequest, reply: FastifyReply): boo
 }
 
 export async function registerMcpRoutes(app: FastifyInstance): Promise<void> {
-  const sessions = new Map<string, McpSessionEntry>();
+  // Sessions close after 30 minutes idle (max 50 open), because clients like a phone agent
+  // rarely send DELETE /mcp. A client that comes back gets 404 and re-initializes, per the MCP spec.
+  const sessions = new McpSessionStore<McpSessionEntry>((_id, entry) => {
+    entry.transport.close().catch(() => {});
+    entry.server.close().catch(() => {});
+  });
+  const sweepTimer = setInterval(() => sessions.sweep(), MCP_SWEEP_INTERVAL_MS);
+  sweepTimer.unref();
+  app.addHook("onClose", async () => {
+    clearInterval(sweepTimer);
+    sessions.clear();
+  });
 
   app.post("/mcp", async (request, reply) => {
     if (!verifyBearerOrReject(request, reply)) return;
@@ -440,7 +452,7 @@ export async function registerMcpRoutes(app: FastifyInstance): Promise<void> {
     const sessionId = typeof sessionIdHeader === "string" ? sessionIdHeader : undefined;
 
     if (sessionId) {
-      const existing = sessions.get(sessionId);
+      const existing = sessions.touch(sessionId);
       if (!existing) {
         return reply.code(404).send({
           jsonrpc: "2.0",
@@ -460,7 +472,7 @@ export async function registerMcpRoutes(app: FastifyInstance): Promise<void> {
       const transport = new StreamableHTTPServerTransport({
         sessionIdGenerator: () => crypto.randomUUID(),
         onsessioninitialized: (sid) => {
-          sessions.set(sid, { server, transport, agentName });
+          sessions.add(sid, { server, transport, agentName });
         },
       });
 
@@ -515,7 +527,7 @@ export async function registerMcpRoutes(app: FastifyInstance): Promise<void> {
       });
     }
 
-    const entry = sessions.get(sessionId)!;
+    const entry = sessions.touch(sessionId)!;
     reply.hijack();
     await entry.transport.handleRequest(request.raw, reply.raw);
   });
@@ -532,7 +544,7 @@ export async function registerMcpRoutes(app: FastifyInstance): Promise<void> {
       });
     }
 
-    const entry = sessions.get(sessionId)!;
+    const entry = sessions.touch(sessionId)!;
     reply.hijack();
     await entry.transport.handleRequest(request.raw, reply.raw);
     sessions.delete(sessionId);

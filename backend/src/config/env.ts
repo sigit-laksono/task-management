@@ -72,3 +72,33 @@ export function isExplicitEnvMcpToken(env: EnvConfig = getEnv()): boolean {
   const val = env.MCP_BEARER_TOKEN.trim();
   return val.length >= 16 && !MCP_TOKEN_PLACEHOLDERS.has(val);
 }
+
+/** Passwords that ship in examples or old defaults; never acceptable for a database reachable from a VPS. */
+const DB_PASSWORD_PLACEHOLDERS = new Set([
+  "radar_dev_password",
+  "change_me_db_password",
+  "postgres",
+  "password",
+  "radar",
+]);
+
+export const DB_PASSWORD_MIN_LENGTH = 12;
+
+/**
+ * Returns why the database password in DATABASE_URL is unsafe, or null when it is fine.
+ * Only enforced in production (see bootstrap), so local dev can keep simple passwords.
+ */
+export function getDatabasePasswordProblem(databaseUrl: string): string | null {
+  let password: string;
+  try {
+    password = decodeURIComponent(new URL(databaseUrl).password);
+  } catch {
+    return "DATABASE_URL tidak bisa dibaca.";
+  }
+  if (!password) return "DATABASE_URL tidak punya password.";
+  if (DB_PASSWORD_PLACEHOLDERS.has(password)) return "password database masih nilai default/contoh.";
+  if (password.length < DB_PASSWORD_MIN_LENGTH) {
+    return `password database kurang dari ${DB_PASSWORD_MIN_LENGTH} karakter.`;
+  }
+  return null;
+}

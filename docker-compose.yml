@@ -5,7 +5,8 @@ services:
     environment:
       POSTGRES_DB: ${POSTGRES_DB:-ticket_radar}
       POSTGRES_USER: ${POSTGRES_USER:-radar}
-      POSTGRES_PASSWORD: ${POSTGRES_PASSWORD:-radar_dev_password}
+      # Required: compose refuses to start without it, so no default password can slip into a VPS.
+      POSTGRES_PASSWORD: ${POSTGRES_PASSWORD:?Isi POSTGRES_PASSWORD di .env dengan password acak}
     volumes:
       - pgdata:/var/lib/postgresql/data
     healthcheck:
@@ -28,7 +29,7 @@ services:
       NODE_ENV: production
       PORT: ${PORT:-3002}
       APP_BASE_URL: ${APP_BASE_URL:-http://localhost:3002}
-      DATABASE_URL: postgresql://${POSTGRES_USER:-radar}:${POSTGRES_PASSWORD:-radar_dev_password}@db:5432/${POSTGRES_DB:-ticket_radar}
+      DATABASE_URL: postgresql://${POSTGRES_USER:-radar}:${POSTGRES_PASSWORD:?Isi POSTGRES_PASSWORD di .env dengan password acak}@db:5432/${POSTGRES_DB:-ticket_radar}
       ADMIN_PASSWORD: ${ADMIN_PASSWORD:-}
       SESSION_SECRET: ${SESSION_SECRET:-}
       MCP_BEARER_TOKEN: ${MCP_BEARER_TOKEN:-}

@@ -6,6 +6,7 @@ import {
   lastStopNoteContent,
   normalizeLastStop,
   normalizeSubtasks,
+  publicDescription,
   resolveCreateStatus,
   resolveStatusPatch,
   resolveWaitingPatch,
@@ -226,5 +227,16 @@ describe("normalizeLastStop", () => {
 
   it("labels the history note", () => {
     assert.equal(lastStopNoteContent("Lanjut sheet baris 14"), "Terakhir sampai mana: Lanjut sheet baris 14");
+  });
+});
+
+describe("publicDescription", () => {
+  it("shows the requester's own text for /submit tickets", () => {
+    assert.equal(publicDescription({ source: "web_form", description: "Mohon cek VPN" }), "Mohon cek VPN");
+  });
+
+  it("hides pasted chats and private context for MCP and manual tickets", () => {
+    assert.equal(publicDescription({ source: "mcp", description: "chat WA mentah" }), "");
+    assert.equal(publicDescription({ source: "manual", description: "catatan pribadi" }), "");
   });
 });

@@ -10,6 +10,7 @@ import {
   lastStopNoteContent,
   normalizeLastStop,
   normalizeSubtasks,
+  publicDescription,
   resolveCreateStatus,
   resolveStatusPatch,
   resolveWaitingPatch,
@@ -744,7 +745,7 @@ export async function getPublicTrackByToken(
   return {
     ticket_code: ticket.ticket_code,
     title: ticket.title,
-    description: ticket.description,
+    description: publicDescription(ticket),
     status: ticket.status as Exclude<TicketStatus, "archived">,
     due_at: ticket.due_at,
     created_at: ticket.created_at,

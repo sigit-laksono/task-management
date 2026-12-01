@@ -1,5 +1,5 @@
 import crypto from "node:crypto";
-import type { TicketStatus, TicketSubtask } from "../db/types.js";
+import type { TicketSource, TicketStatus, TicketSubtask } from "../db/types.js";
 
 /** Maximum number of tickets in "Dikerjakan" / Fokus Hari Ini. */
 export const FOCUS_LIMIT = 3;
@@ -162,6 +162,15 @@ export function normalizeLastStop(value: string | undefined): string | undefined
 /** Internal note written each time a new parkir text is saved, so earlier stops stay in the history. */
 export function lastStopNoteContent(text: string): string {
   return `Terakhir sampai mana: ${text}`;
+}
+
+/**
+ * Description shown on the public tracking page.
+ * Only the requester's own words from the /submit form are public. Tickets from MCP or manual capture
+ * often hold pasted chats or private context, so their tracking page shows the title only.
+ */
+export function publicDescription(ticket: { source: TicketSource; description: string }): string {
+  return ticket.source === "web_form" ? ticket.description : "";
 }
 
 /** Initial status for a newly created ticket. */
