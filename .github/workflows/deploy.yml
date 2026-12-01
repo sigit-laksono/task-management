@@ -33,6 +33,9 @@ jobs:
           cache: "npm"
 
       - name: Install dependencies, typecheck, and test
+        env:
+          NODE_ENV: test
+          DATABASE_URL: postgresql://radar:test_only_password@localhost:5432/ticket_radar
         run: |
           npm ci
           npm run typecheck
